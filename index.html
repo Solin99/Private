@@ -82,21 +82,32 @@
     .reader-sepia {
       background-color: #EFE5CE;
     }
-    .reader-sepia #pdf-canvas {
+    .reader-sepia .pdf-page-canvas {
       filter: sepia(0.32) contrast(0.96) brightness(0.97);
     }
     .reader-dark {
       background-color: #0F172A;
     }
-    .reader-dark #pdf-canvas {
+    .reader-dark .pdf-page-canvas {
       filter: invert(0.9) hue-rotate(180deg) brightness(0.94) contrast(0.92);
     }
 
-    #pdf-canvas {
-      display: block;
-      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
-      border-radius: 6px;
+    .pdf-page-slot {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       background: #FFFFFF;
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .reader-dark .pdf-page-slot {
+      background: #1E293B;
+    }
+    .pdf-page-canvas {
+      display: block;
       transition: filter 0.25s ease;
       max-width: none;
     }
@@ -508,13 +519,13 @@
       </div>
     </header>
 
-    <!-- Reader Main Canvas Container (PDF.js) -->
-    <div id="reader-canvas-wrap" class="flex-1 overflow-auto flex items-start justify-center px-3 py-16">
+    <!-- Reader Main Canvas Container (PDF.js Continuous Vertical Scroll) -->
+    <div id="reader-canvas-wrap" class="flex-1 overflow-y-auto overflow-x-auto px-3 py-16" style="-webkit-overflow-scrolling: touch;">
       <div id="reader-loading" class="hidden flex-col items-center justify-center gap-3 py-24 text-slate-600">
         <div class="w-9 h-9 border-3 border-slate-300 border-t-brand-600 rounded-full animate-spin" style="border-width: 3px;"></div>
         <span class="text-xs font-medium">กำลังเปิดไฟล์ PDF...</span>
       </div>
-      <canvas id="pdf-canvas" class="hidden my-auto"></canvas>
+      <div id="pdf-pages-container" class="hidden flex flex-col items-center gap-3 mx-auto pb-8"></div>
     </div>
 
     <!-- Reader Embedded Iframe Container (for Drive share link mode without OAuth) -->
@@ -935,7 +946,11 @@
     // Reader Runtime State
     let currentDoc = null;
     let pdfInstance = null;
-    let renderTask = null;
+    let pageObserver = null;
+    let renderGeneration = 0;
+    let basePageViewport = null;
+    let pageSlots = [];
+    const LARGE_FILE_THRESHOLD_BYTES = 15 * 1024 * 1024; // 15 MB (avoid Apps Script base64 payload limit)
     let currentScale = 1.0;
     let baseFitScale = 1.0;
     let toolbarsVisible = true;
@@ -1227,7 +1242,7 @@
       wrap.innerHTML = items
         .map(
           (f) => `
-          <button data-drive-id="${escapeHtml(f.id)}" data-drive-name="${escapeHtml(f.name)}" data-drive-size="${escapeHtml(formatBytes(Number(f.size)))}" class="btn-open-drive-api w-full text-left bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:border-emerald-300 active:scale-[0.99] transition flex items-center gap-3">
+          <button data-drive-id="${escapeHtml(f.id)}" data-drive-name="${escapeHtml(f.name)}" data-drive-size="${escapeHtml(formatBytes(Number(f.size)))}" data-drive-bytes="${Number(f.size) || 0}" class="btn-open-drive-api w-full text-left bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:border-emerald-300 active:scale-[0.99] transition flex items-center gap-3">
             <div class="w-10 h-12 rounded-xl bg-red-50 text-red-600 flex flex-col items-center justify-center shrink-0">
               <i data-lucide="file-text" class="w-4 h-4"></i>
               <span class="text-[9px] font-bold">PDF</span>
@@ -1244,7 +1259,7 @@
 
       document.querySelectorAll('.btn-open-drive-api').forEach((btn) => {
         btn.addEventListener('click', () => {
-          openDriveApiFile(btn.dataset.driveId, btn.dataset.driveName, btn.dataset.driveSize);
+          openDriveApiFile(btn.dataset.driveId, btn.dataset.driveName, btn.dataset.driveSize, Number(btn.dataset.driveBytes) || 0);
         });
       });
       refreshIcons();
@@ -1377,7 +1392,17 @@
       return bytes;
     }
 
-    async function openDriveApiFile(fileId, name, sizeLabel) {
+    function openLargeDrivePreview(doc, fileId) {
+      openReaderShell(doc, true);
+      const previewUrl = `https://drive.google.com/file/d/${fileId}/preview`;
+      const viewUrl = `https://drive.google.com/file/d/${fileId}/view`;
+      document.getElementById('drive-preview-iframe').src = previewUrl;
+      document.getElementById('btn-open-drive-external').href = viewUrl;
+      document.getElementById('reader-subtitle').textContent = `${doc.sizeLabel || 'ไฟล์ขนาดใหญ่'} • โหมดอ่านไฟล์ใหญ่`;
+      showToast('ไฟล์มีขนาดใหญ่ เปิดด้วยโหมด Drive Preview เพื่อให้โหลดเร็วและเลื่อนขึ้นลงได้ลื่น');
+    }
+
+    async function openDriveApiFile(fileId, name, sizeLabel, rawBytes = 0) {
       if (!isGasEnv() && !state.gasApiUrl && !driveAccessToken) {
         showToast('กรุณาเชื่อมต่อ Google Drive ก่อน');
         return;
@@ -1391,6 +1416,7 @@
           title: name,
           source: 'drive-api',
           sizeLabel: sizeLabel || 'Google Drive',
+          rawBytes: rawBytes || 0,
           currentPage: 1,
           totalPages: 1,
           starred: false,
@@ -1400,8 +1426,17 @@
         state.docs.unshift(doc);
       } else {
         doc.lastOpened = Date.now();
+        if (rawBytes) doc.rawBytes = rawBytes;
       }
       saveState();
+
+      // For large Drive files (>15 MB), open directly in Drive Preview iframe
+      // because Google Apps Script base64 JSON hits size limits around ~50 MB encoded (~35 MB PDF).
+      const knownBytes = rawBytes || doc.rawBytes || 0;
+      if ((isGasEnv() || state.gasApiUrl) && knownBytes > LARGE_FILE_THRESHOLD_BYTES) {
+        openLargeDrivePreview(doc, fileId);
+        return;
+      }
 
       openReaderShell(doc, false);
       if (isGasEnv()) {
@@ -1416,7 +1451,7 @@
             }
           })
           .withFailureHandler(() => {
-            showReaderError('ไม่สามารถอ่านไฟล์นี้จาก Google Drive ได้ กรุณาลองใหม่อีกครั้ง');
+            openLargeDrivePreview(doc, fileId);
           })
           .getPdfBase64(fileId);
         return;
@@ -1427,12 +1462,16 @@
           const res = await fetch(`${state.gasApiUrl}${sep}action=file&id=${encodeURIComponent(fileId)}`);
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
+          if (data && data.tooLarge) {
+            openLargeDrivePreview(doc, fileId);
+            return;
+          }
           if (!data || !data.base64) throw new Error('Invalid response');
           const bytes = base64ToUint8Array(data.base64);
           localPdfBuffers.set(doc.id, bytes.buffer.slice(0));
           await loadPdfBytesIntoReader(bytes, doc);
         } catch (e) {
-          showReaderError('ไม่สามารถโหลดไฟล์ PDF จาก Apps Script API ได้ กรุณาลองใหม่อีกครั้ง');
+          openLargeDrivePreview(doc, fileId);
         }
         return;
       }
@@ -1482,7 +1521,7 @@
       const bottomBar = document.getElementById('reader-bottombar');
       const iframeBar = document.getElementById('reader-iframe-bar');
       const loadingEl = document.getElementById('reader-loading');
-      const canvasEl = document.getElementById('pdf-canvas');
+      const pagesContainer = document.getElementById('pdf-pages-container');
 
       applyReaderTheme();
       updateBookmarkIcon();
@@ -1502,7 +1541,8 @@
         bottomBar.classList.remove('hidden');
         loadingEl.classList.remove('hidden');
         loadingEl.classList.add('flex');
-        canvasEl.classList.add('hidden');
+        pagesContainer.classList.add('hidden');
+        pagesContainer.innerHTML = '';
         document.getElementById('btn-reader-bookmark').classList.remove('hidden');
         document.getElementById('btn-reader-theme').classList.remove('hidden');
         document.getElementById('btn-reader-menu').classList.remove('hidden');
@@ -1519,10 +1559,17 @@
     }
 
     function closeReader() {
-      if (renderTask && typeof renderTask.cancel === 'function') {
-        try {
-          renderTask.cancel();
-        } catch (e) {}
+      if (pageObserver) {
+        pageObserver.disconnect();
+        pageObserver = null;
+      }
+      renderGeneration++;
+      pageSlots = [];
+      basePageViewport = null;
+      const pagesContainer = document.getElementById('pdf-pages-container');
+      if (pagesContainer) {
+        pagesContainer.innerHTML = '';
+        pagesContainer.classList.add('hidden');
       }
       pdfInstance = null;
       document.getElementById('drive-preview-iframe').src = 'about:blank';
@@ -1604,68 +1651,138 @@
         slider.value = doc.currentPage;
         document.getElementById('reader-page-total').textContent = doc.totalPages;
 
-        await renderPdfPage(doc.currentPage, true);
+        const firstPage = await pdfInstance.getPage(1);
+        basePageViewport = firstPage.getViewport({ scale: 1 });
+        currentScale = 1.0;
+
+        await buildVerticalPages(doc.currentPage);
       } catch (e) {
         showReaderError('ไม่สามารถอ่านไฟล์ PDF นี้ได้ ไฟล์อาจเสียหายหรือมีการตั้งรหัสผ่าน');
       }
     }
 
-    async function renderPdfPage(pageNum, fitWidth = false) {
-      if (!pdfInstance || !currentDoc) return;
-      const loadingEl = document.getElementById('reader-loading');
-      const canvasEl = document.getElementById('pdf-canvas');
+    async function buildVerticalPages(jumpToPage = 1) {
+      if (!pdfInstance || !currentDoc || !basePageViewport) return;
+      const gen = ++renderGeneration;
       const wrap = document.getElementById('reader-canvas-wrap');
+      const container = document.getElementById('pdf-pages-container');
+      const loadingEl = document.getElementById('reader-loading');
 
-      if (renderTask && typeof renderTask.cancel === 'function') {
-        try {
-          renderTask.cancel();
-        } catch (e) {}
+      if (pageObserver) {
+        pageObserver.disconnect();
+        pageObserver = null;
       }
 
+      const availWidth = Math.max(260, wrap.clientWidth - 24);
+      baseFitScale = availWidth / basePageViewport.width;
+      const effectiveScale = Math.min(3.2, Math.max(0.5, baseFitScale * currentScale));
+      const estW = Math.floor(basePageViewport.width * effectiveScale);
+      const estH = Math.floor(basePageViewport.height * effectiveScale);
+
+      container.innerHTML = '';
+      container.style.width = `${estW}px`;
+      pageSlots = [];
+
+      const frag = document.createDocumentFragment();
+      for (let i = 1; i <= pdfInstance.numPages; i++) {
+        const slot = document.createElement('div');
+        slot.className = 'pdf-page-slot';
+        slot.dataset.page = String(i);
+        slot.dataset.rendered = '0';
+        slot.style.width = `${estW}px`;
+        slot.style.height = `${estH}px`;
+        slot.innerHTML = `<span class="text-xs text-slate-400 font-medium">หน้า ${i}</span>`;
+        frag.appendChild(slot);
+        pageSlots.push(slot);
+      }
+      container.appendChild(frag);
+
+      loadingEl.classList.add('hidden');
+      loadingEl.classList.remove('flex');
+      container.classList.remove('hidden');
+
+      document.getElementById('reader-zoom-label').textContent = `${Math.round(currentScale * 100)}%`;
+
+      // Lazy-render visible pages with IntersectionObserver for smooth scrolling even on big PDFs
+      pageObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              const pNum = Number(entry.target.dataset.page);
+              renderSingleSlot(entry.target, pNum, effectiveScale, gen);
+            }
+          });
+        },
+        { root: wrap, rootMargin: '600px 0px' }
+      );
+      pageSlots.forEach((slot) => pageObserver.observe(slot));
+
+      // Jump to saved page smoothly
+      if (jumpToPage > 1 && pageSlots[jumpToPage - 1]) {
+        const targetSlot = pageSlots[jumpToPage - 1];
+        wrap.scrollTop = Math.max(0, targetSlot.offsetTop - 64);
+        renderSingleSlot(targetSlot, jumpToPage, effectiveScale, gen);
+      } else {
+        wrap.scrollTop = 0;
+        if (pageSlots[0]) renderSingleSlot(pageSlots[0], 1, effectiveScale, gen);
+      }
+
+      currentDoc.currentPage = jumpToPage;
+      document.getElementById('reader-page-current').textContent = jumpToPage;
+      document.getElementById('reader-page-slider').value = jumpToPage;
+      updateBookmarkIcon();
+    }
+
+    async function renderSingleSlot(slot, pageNum, effectiveScale, gen) {
+      if (gen !== renderGeneration || !pdfInstance) return;
+      if (slot.dataset.rendered === '1' || slot.dataset.rendered === 'loading') return;
+      slot.dataset.rendered = 'loading';
       try {
         const page = await pdfInstance.getPage(pageNum);
-        const unscaledVp = page.getViewport({ scale: 1 });
-        const availWidth = Math.max(260, wrap.clientWidth - 24);
-        baseFitScale = availWidth / unscaledVp.width;
-
-        if (fitWidth) {
-          currentScale = 1.0;
-        }
-
-        const effectiveScale = Math.min(3.5, Math.max(0.5, baseFitScale * currentScale));
+        if (gen !== renderGeneration) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({ scale: effectiveScale });
+        const vp = page.getViewport({ scale: effectiveScale });
+        const canvas = document.createElement('canvas');
+        canvas.className = 'pdf-page-canvas';
+        canvas.width = Math.floor(vp.width * dpr);
+        canvas.height = Math.floor(vp.height * dpr);
+        canvas.style.width = `${Math.floor(vp.width)}px`;
+        canvas.style.height = `${Math.floor(vp.height)}px`;
 
-        canvasEl.width = Math.floor(viewport.width * dpr);
-        canvasEl.height = Math.floor(viewport.height * dpr);
-        canvasEl.style.width = `${Math.floor(viewport.width)}px`;
-        canvasEl.style.height = `${Math.floor(viewport.height)}px`;
+        slot.style.width = `${Math.floor(vp.width)}px`;
+        slot.style.height = `${Math.floor(vp.height)}px`;
 
-        const ctx = canvasEl.getContext('2d');
+        const ctx = canvas.getContext('2d');
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (gen !== renderGeneration) return;
 
-        loadingEl.classList.add('hidden');
-        loadingEl.classList.remove('flex');
-        canvasEl.classList.remove('hidden');
-
-        renderTask = page.render({ canvasContext: ctx, viewport });
-        await renderTask.promise;
-
-        currentDoc.currentPage = pageNum;
-        currentDoc.lastOpened = Date.now();
-        saveState();
-
-        document.getElementById('reader-page-current').textContent = pageNum;
-        document.getElementById('reader-page-slider').value = pageNum;
-        document.getElementById('reader-zoom-label').textContent = `${Math.round(currentScale * 100)}%`;
-        updateBookmarkIcon();
-
-        // Scroll back to top smoothly on page change
-        wrap.scrollTop = 0;
+        slot.innerHTML = '';
+        slot.appendChild(canvas);
+        slot.dataset.rendered = '1';
       } catch (e) {
-        if (e && e.name === 'RenderingCancelledException') return;
-        showReaderError('เกิดข้อผิดพลาดระหว่างแสดงหน้าเอกสาร');
+        slot.dataset.rendered = '0';
       }
+    }
+
+    function renderPdfPage(pageNum, fitWidth = false) {
+      if (!pdfInstance || !currentDoc) return;
+      if (fitWidth) {
+        currentScale = 1.0;
+        buildVerticalPages(pageNum);
+        return;
+      }
+      const slot = pageSlots[pageNum - 1];
+      const wrap = document.getElementById('reader-canvas-wrap');
+      if (slot) {
+        wrap.scrollTo({ top: Math.max(0, slot.offsetTop - 64), behavior: 'smooth' });
+      }
+      currentDoc.currentPage = pageNum;
+      currentDoc.lastOpened = Date.now();
+      saveState();
+      document.getElementById('reader-page-current').textContent = pageNum;
+      document.getElementById('reader-page-slider').value = pageNum;
+      updateBookmarkIcon();
     }
 
     function updateBookmarkIcon() {
@@ -1953,45 +2070,45 @@
     document.getElementById('btn-zoom-in').addEventListener('click', () => {
       if (!currentDoc) return;
       currentScale = Math.min(2.6, Number((currentScale + 0.25).toFixed(2)));
-      renderPdfPage(currentDoc.currentPage, false);
+      buildVerticalPages(currentDoc.currentPage);
     });
     document.getElementById('btn-zoom-out').addEventListener('click', () => {
       if (!currentDoc) return;
       currentScale = Math.max(0.6, Number((currentScale - 0.25).toFixed(2)));
-      renderPdfPage(currentDoc.currentPage, false);
+      buildVerticalPages(currentDoc.currentPage);
     });
     document.getElementById('btn-zoom-fit').addEventListener('click', () => {
       if (!currentDoc) return;
       renderPdfPage(currentDoc.currentPage, true);
     });
 
-    // Tap center to toggle reader toolbars + Swipe left/right to flip pages
+    // Continuous vertical scroll tracker: updates page indicator & reading progress
     const canvasWrap = document.getElementById('reader-canvas-wrap');
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchStartTime = 0;
-
-    canvasWrap.addEventListener('touchstart', (e) => {
-      if (e.touches.length === 1) {
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        touchStartTime = Date.now();
-      }
-    }, { passive: true });
-
-    canvasWrap.addEventListener('touchend', (e) => {
-      if (!currentDoc || e.changedTouches.length !== 1) return;
-      const dx = e.changedTouches[0].clientX - touchStartX;
-      const dy = e.changedTouches[0].clientY - touchStartY;
-      const dt = Date.now() - touchStartTime;
-
-      // Only swipe page when near default zoom (avoid breaking panning when zoomed in)
-      if (currentScale <= 1.1 && dt < 450 && Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-        if (dx < 0 && currentDoc.currentPage < currentDoc.totalPages) {
-          renderPdfPage(currentDoc.currentPage + 1, false);
-        } else if (dx > 0 && currentDoc.currentPage > 1) {
-          renderPdfPage(currentDoc.currentPage - 1, false);
+    let scrollSaveTimer = null;
+    canvasWrap.addEventListener('scroll', () => {
+      if (!pdfInstance || !currentDoc || pageSlots.length === 0) return;
+      const centerLine = canvasWrap.scrollTop + canvasWrap.clientHeight * 0.4;
+      let activePage = currentDoc.currentPage || 1;
+      for (let i = 0; i < pageSlots.length; i++) {
+        const s = pageSlots[i];
+        if (s.offsetTop <= centerLine) {
+          activePage = i + 1;
+        } else {
+          break;
         }
+      }
+      if (activePage !== currentDoc.currentPage) {
+        currentDoc.currentPage = activePage;
+        document.getElementById('reader-page-current').textContent = activePage;
+        document.getElementById('reader-page-slider').value = activePage;
+        updateBookmarkIcon();
+        clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = setTimeout(() => {
+          if (currentDoc) {
+            currentDoc.lastOpened = Date.now();
+            saveState();
+          }
+        }, 350);
       }
     }, { passive: true });
 
