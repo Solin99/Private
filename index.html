@@ -1,0 +1,2069 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <title>DrivePDF — อ่านไฟล์ PDF จาก Google Drive</title>
+  <meta name="description" content="แอปอ่านไฟล์ PDF จาก Google Drive และในเครื่อง ออกแบบเพื่อมือถือและแท็บเล็ต ติดตั้งลงหน้าจอโฮมได้ (PWA)" />
+  <meta name="theme-color" content="#2563EB" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="DrivePDF" />
+  <link id="pwa-manifest" rel="manifest" href="" />
+  <link id="apple-touch-icon" rel="apple-touch-icon" href="" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans Thai"', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#EFF6FF',
+              100: '#DBEAFE',
+              500: '#3B82F6',
+              600: '#2563EB',
+              700: '#1D4ED8',
+            },
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      font-family: 'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #F4F6FA;
+      color: #0F172A;
+      overflow-x: hidden;
+    }
+
+    .safe-bottom {
+      padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+    }
+
+    .safe-top {
+      padding-top: max(0.5rem, env(safe-area-inset-top));
+    }
+
+    /* Hide scrollbar for horizontal chip row */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    /* Reader Reading Modes */
+    .reader-light {
+      background-color: #E5E7EB;
+    }
+    .reader-sepia {
+      background-color: #EFE5CE;
+    }
+    .reader-sepia #pdf-canvas {
+      filter: sepia(0.32) contrast(0.96) brightness(0.97);
+    }
+    .reader-dark {
+      background-color: #0F172A;
+    }
+    .reader-dark #pdf-canvas {
+      filter: invert(0.9) hue-rotate(180deg) brightness(0.94) contrast(0.92);
+    }
+
+    #pdf-canvas {
+      display: block;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+      border-radius: 6px;
+      background: #FFFFFF;
+      transition: filter 0.25s ease;
+      max-width: none;
+    }
+
+    .reader-toolbar {
+      transition: transform 0.24s ease, opacity 0.24s ease;
+    }
+    .reader-toolbar-hidden-top {
+      transform: translateY(-110%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .reader-toolbar-hidden-bottom {
+      transform: translateY(110%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sheet-backdrop {
+      animation: fadeIn 0.2s ease;
+    }
+    .sheet-panel {
+      animation: slideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes slideUp {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translate(-50%, 16px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .toast-anim {
+      animation: toastIn 0.2s ease;
+    }
+  </style>
+</head>
+<body class="bg-[#F4F6FA] text-slate-900">
+
+  <!-- Hidden File Input -->
+  <input id="local-file-input" type="file" accept="application/pdf,.pdf" class="hidden" />
+
+  <!-- APP SHELL (Library / Drive / Settings) -->
+  <div id="app-shell" class="min-h-screen flex flex-col max-w-2xl mx-auto bg-[#F4F6FA] relative">
+
+    <!-- Top App Header -->
+    <header class="sticky top-0 z-20 bg-[#F4F6FA]/90 backdrop-blur-md border-b border-slate-200/70 safe-top">
+      <div class="px-4 py-3 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/25 shrink-0">
+            <i data-lucide="file-text" class="w-5 h-5"></i>
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-base font-bold leading-tight text-slate-900 truncate">DrivePDF</h1>
+            <p id="header-subtitle" class="text-[11px] text-slate-500 leading-tight truncate">คลังไฟล์ PDF ของคุณ</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="btn-install-top" class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-brand-50 text-brand-700 text-xs font-medium border border-blue-200 hover:bg-blue-100 active:scale-95 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            <span>ติดตั้ง</span>
+          </button>
+          <button id="btn-open-link-modal" class="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-95 transition" title="เปิดจากลิงก์ Google Drive">
+            <i data-lucide="link" class="w-4 h-4"></i>
+          </button>
+          <button id="btn-open-local-top" class="w-9 h-9 rounded-full bg-brand-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 hover:bg-brand-700 active:scale-95 transition" title="เปิดไฟล์ PDF ในเครื่อง">
+            <i data-lucide="plus" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scroll Area -->
+    <main class="flex-1 px-4 pt-4 pb-28">
+
+      <!-- TAB 1: LIBRARY (ไฟล์ล่าสุด) -->
+      <section id="tab-library" class="space-y-4">
+        <!-- Quick Action Hero Strip -->
+        <div class="grid grid-cols-2 gap-3">
+          <button id="btn-quick-local" class="group text-left p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-blue-300 active:scale-[0.98] transition">
+            <div class="w-9 h-9 rounded-xl bg-blue-50 text-brand-600 flex items-center justify-center mb-2.5">
+              <i data-lucide="folder-open" class="w-5 h-5"></i>
+            </div>
+            <div class="text-sm font-semibold text-slate-900">เปิดไฟล์ในเครื่อง</div>
+            <div class="text-xs text-slate-500 mt-0.5">เลือก PDF จากมือถือ</div>
+          </button>
+
+          <button id="btn-quick-drive" class="group text-left p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-emerald-300 active:scale-[0.98] transition">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2.5">
+              <i data-lucide="hard-drive" class="w-5 h-5"></i>
+            </div>
+            <div class="text-sm font-semibold text-slate-900">วางลิงก์ Drive</div>
+            <div class="text-xs text-slate-500 mt-0.5">เปิดจาก Google Drive</div>
+          </button>
+        </div>
+
+        <!-- Search & Filter -->
+        <div class="space-y-2.5">
+          <div class="relative">
+            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input
+              id="library-search"
+              type="text"
+              placeholder="ค้นหาชื่อไฟล์ PDF..."
+              class="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white border border-slate-200/80 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 transition"
+            />
+            <button id="btn-clear-search" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600">
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            <button data-filter="all" class="filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-slate-900 text-white transition">
+              ทั้งหมด
+            </button>
+            <button data-filter="reading" class="filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition">
+              อ่านค้างไว้
+            </button>
+            <button data-filter="starred" class="filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition">
+              ติดดาว
+            </button>
+            <button data-filter="drive" class="filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition">
+              Google Drive
+            </button>
+          </div>
+        </div>
+
+        <!-- Continue Reading Highlight Card -->
+        <div id="continue-reading-wrap" class="hidden"></div>
+
+        <!-- Document List Header -->
+        <div class="flex items-center justify-between pt-1">
+          <h2 class="text-sm font-semibold text-slate-800">รายการไฟล์</h2>
+          <span id="library-count" class="text-xs text-slate-500">0 ไฟล์</span>
+        </div>
+
+        <!-- Document List -->
+        <div id="library-list" class="space-y-2.5"></div>
+
+        <!-- Empty State -->
+        <div id="library-empty" class="hidden py-12 px-6 text-center bg-white rounded-2xl border border-dashed border-slate-300">
+          <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+            <i data-lucide="file-search" class="w-6 h-6"></i>
+          </div>
+          <p class="text-sm font-semibold text-slate-700">ไม่พบไฟล์ที่ค้นหา</p>
+          <p class="text-xs text-slate-500 mt-1">ลองเปลี่ยนคำค้นหา หรือกดปุ่มเปิดไฟล์ด้านบน</p>
+        </div>
+      </section>
+
+      <!-- TAB 2: GOOGLE DRIVE -->
+      <section id="tab-drive" class="hidden space-y-4">
+        <!-- Connection Status Card -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-start gap-3">
+              <div class="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                <i data-lucide="cloud" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h2 class="text-sm font-semibold text-slate-900">เชื่อมต่อ Google Drive</h2>
+                <p id="drive-status-text" class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  ยังไม่ได้เชื่อมต่อบัญชี Google — คุณสามารถวางลิงก์แชร์ PDF เพื่ออ่านได้ทันที หรือใส่ OAuth Client ID เพื่อดูรายการไฟล์ทั้งหมด
+                </p>
+              </div>
+            </div>
+            <span id="drive-status-badge" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 shrink-0">
+              ไม่ได้เชื่อมต่อ
+            </span>
+          </div>
+
+          <div class="mt-4 flex flex-wrap gap-2">
+            <button id="btn-drive-connect" class="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl bg-brand-600 text-white text-xs font-semibold hover:bg-brand-700 active:scale-[0.98] transition flex items-center justify-center gap-1.5">
+              <i data-lucide="log-in" class="w-4 h-4"></i>
+              <span>เชื่อมต่อด้วย Google</span>
+            </button>
+            <button id="btn-drive-paste-link" class="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl bg-slate-100 text-slate-800 text-xs font-semibold hover:bg-slate-200 active:scale-[0.98] transition flex items-center justify-center gap-1.5">
+              <i data-lucide="link-2" class="w-4 h-4"></i>
+              <span>เปิดจากลิงก์แชร์</span>
+            </button>
+            <button id="btn-drive-disconnect" class="hidden py-2.5 px-4 rounded-xl bg-red-50 text-red-600 text-xs font-semibold hover:bg-red-100 transition">
+              ออกจากระบบ
+            </button>
+          </div>
+        </div>
+
+        <!-- Google Apps Script API URL (Recommended for GitHub Pages PWA) -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <label for="gas-api-url" class="text-xs font-semibold text-slate-800">เชื่อมต่อผ่าน Apps Script Web App URL (แนะนำ)</label>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">ติดตั้งมือถือได้</span>
+          </div>
+          <div class="flex gap-2">
+            <input
+              id="gas-api-url"
+              type="url"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"
+            />
+            <button id="btn-save-gas-url" class="px-3.5 py-2 rounded-xl bg-brand-600 text-white text-xs font-medium hover:bg-brand-700 active:scale-95 transition shrink-0">
+              เชื่อมต่อ
+            </button>
+          </div>
+          <p class="text-[11px] text-slate-500 leading-relaxed">
+            วางลิงก์ Web App จาก Google Apps Script เพื่อดึงรายชื่อไฟล์ PDF และเปิดอ่านตรงในหน้า PWA ได้โดยไม่ค้างและไม่ต้องตั้งค่า OAuth
+          </p>
+        </div>
+
+        <!-- OAuth Client ID Input (Collapsible Helper) -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <label for="drive-client-id" class="text-xs font-semibold text-slate-800">Google OAuth Client ID (ไม่บังคับ)</label>
+            <button id="btn-toggle-oauth-help" class="text-xs text-brand-600 font-medium hover:underline">ดูวิธีตั้งค่า</button>
+          </div>
+          <div class="flex gap-2">
+            <input
+              id="drive-client-id"
+              type="text"
+              placeholder="xxxxxxxx.apps.googleusercontent.com"
+              class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"
+            />
+            <button id="btn-save-client-id" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 active:scale-95 transition shrink-0">
+              บันทึก
+            </button>
+          </div>
+
+          <div id="oauth-help-box" class="hidden p-3 rounded-xl bg-blue-50/70 border border-blue-100 text-xs text-slate-700 space-y-1.5 leading-relaxed">
+            <p class="font-semibold text-slate-900">วิธีรับ Client ID สำหรับโฮสต์เอง (เช่น GitHub Pages):</p>
+            <ol class="list-decimal list-inside space-y-1 text-[11px]">
+              <li>เปิด Google Cloud Console → สร้างโปรเจกต์ใหม่</li>
+              <li>เปิดใช้งาน <strong>Google Drive API</strong> ในเมนู APIs &amp; Services</li>
+              <li>ไปที่ Credentials → Create Credentials → <strong>OAuth client ID (Web application)</strong></li>
+              <li>ใส่โดเมนของคุณ (เช่น <code class="px-1 py-0.5 bg-white rounded">https://yourname.github.io</code>) ใน Authorized JavaScript origins</li>
+              <li>นำ Client ID มาวางด้านบน แล้วกดบันทึกและเชื่อมต่อ</li>
+            </ol>
+            <p class="text-[11px] text-slate-500 pt-1">หมายเหตุ: ใช้สิทธิ์ <code class="bg-white px-1 rounded">drive.readonly</code> แบบอ่านอย่างเดียวเท่านั้น ไม่แก้ไขหรือลบไฟล์ของคุณ</p>
+          </div>
+        </div>
+
+        <!-- Drive Files List (Shown when connected) -->
+        <div id="drive-files-section" class="hidden space-y-3">
+          <div class="flex items-center gap-2">
+            <div class="relative flex-1">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+              <input
+                id="drive-search-input"
+                type="text"
+                placeholder="ค้นหา PDF ใน Google Drive..."
+                class="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+            </div>
+            <button id="btn-drive-refresh" class="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:scale-95 transition" title="รีเฟรชรายการ">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            </button>
+          </div>
+          <div id="drive-files-list" class="space-y-2"></div>
+        </div>
+
+        <!-- Drive Link Shortcut Tips -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-2.5">
+          <h3 class="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+            <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
+            วิธีใช้งานแบบง่ายที่สุด (ไม่ต้องตั้งค่า API)
+          </h3>
+          <p class="text-xs text-slate-600 leading-relaxed">
+            คัดลอกลิงก์แชร์ไฟล์ PDF จากแอป Google Drive (ตั้งเป็น "ทุกคนที่มีลิงก์") แล้วกดปุ่ม <strong>"เปิดจากลิงก์แชร์"</strong> ระบบจะดึงไฟล์เข้ามาเก็บในรายการล่าสุดให้อ่านซ้ำได้ทันที
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 3: SETTINGS & INSTALL GUIDE (ตั้งค่า) -->
+      <section id="tab-settings" class="hidden space-y-4">
+        <!-- Default Reading Theme -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-3">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-900">โหมดการอ่านเริ่มต้น</h2>
+            <p class="text-xs text-slate-500 mt-0.5">เลือกโทนสีหน้าที่สบายตาที่สุดสำหรับคุณ</p>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <button data-theme-pref="light" class="theme-pref-btn p-3 rounded-xl border border-slate-200 flex flex-col items-center gap-1.5 transition">
+              <div class="w-8 h-8 rounded-lg bg-white border border-slate-300 flex items-center justify-center text-slate-800">
+                <i data-lucide="sun" class="w-4 h-4"></i>
+              </div>
+              <span class="text-xs font-medium">สว่าง</span>
+            </button>
+            <button data-theme-pref="sepia" class="theme-pref-btn p-3 rounded-xl border border-slate-200 flex flex-col items-center gap-1.5 transition">
+              <div class="w-8 h-8 rounded-lg bg-[#EFE5CE] border border-[#D8C7A0] flex items-center justify-center text-amber-900">
+                <i data-lucide="book-open" class="w-4 h-4"></i>
+              </div>
+              <span class="text-xs font-medium">ถนอมสายตา</span>
+            </button>
+            <button data-theme-pref="dark" class="theme-pref-btn p-3 rounded-xl border border-slate-200 flex flex-col items-center gap-1.5 transition">
+              <div class="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-100">
+                <i data-lucide="moon" class="w-4 h-4"></i>
+              </div>
+              <span class="text-xs font-medium">กลางคืน</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Mobile Install Guide (PWA) -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-blue-50 text-brand-600 flex items-center justify-center shrink-0">
+                <i data-lucide="smartphone" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h2 class="text-sm font-semibold text-slate-900">ติดตั้งลงมือถือ (PWA)</h2>
+                <p class="text-xs text-slate-500">เปิดใช้งานเต็มจอเหมือนแอปจริง</p>
+              </div>
+            </div>
+            <button id="btn-install-settings" class="hidden px-3 py-1.5 rounded-lg bg-brand-600 text-white text-xs font-medium hover:bg-brand-700 transition">
+              ติดตั้งเลย
+            </button>
+          </div>
+
+          <div class="space-y-2.5 pt-1">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+              <div class="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                Android (Chrome / Mi Browser)
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                อัปโหลดไฟล์นี้ขึ้น GitHub Pages หรือ Netlify จากนั้นเปิดลิงก์ใน Chrome กดเมนู <strong>⋮</strong> มุมขวาบน → เลือก <strong>"เพิ่มลงในหน้าจอหลัก" (Install app)</strong>
+              </p>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+              <div class="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-blue-500"></span>
+                iPhone / iPad (Safari)
+              </div>
+              <p class="text-xs text-slate-600 leading-relaxed">
+                เปิดลิงก์ใน Safari กดปุ่ม <strong>แชร์ (Share)</strong> → เลื่อนลงเลือก <strong>"เพิ่มไปยังหน้าจอโฮม" (Add to Home Screen)</strong>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Data Management -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm space-y-3">
+          <h2 class="text-sm font-semibold text-slate-900">จัดการข้อมูลในเครื่อง</h2>
+          <div class="flex items-center justify-between text-xs text-slate-600">
+            <span>ไฟล์ที่บันทึกประวัติไว้</span>
+            <span id="settings-stats-files" class="font-semibold text-slate-900">0 ไฟล์</span>
+          </div>
+          <div class="flex items-center justify-between text-xs text-slate-600">
+            <span>ที่คั่นหน้า (Bookmarks) ทั้งหมด</span>
+            <span id="settings-stats-bookmarks" class="font-semibold text-slate-900">0 หน้า</span>
+          </div>
+          <button id="btn-reset-data" class="w-full mt-1 py-2.5 px-4 rounded-xl bg-red-50 text-red-600 text-xs font-semibold hover:bg-red-100 active:scale-[0.98] transition flex items-center justify-center gap-1.5">
+            <i data-lucide="trash-2" class="w-4 h-4"></i>
+            <span>ล้างประวัติและคืนค่าตัวอย่าง</span>
+          </button>
+        </div>
+
+        <p class="text-center text-[11px] text-slate-400 pt-2">
+          DrivePDF PWA v1.0 • ออกแบบไฟล์เดียวจบ ใช้งานง่ายบนมือถือและแท็บเล็ต
+        </p>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar -->
+    <nav class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-2xl bg-white/95 backdrop-blur-md border-t border-slate-200/80 z-30 safe-bottom">
+      <div class="grid grid-cols-3 h-16 px-2">
+        <button data-tab="library" class="nav-btn flex flex-col items-center justify-center gap-1 text-brand-600 font-medium transition">
+          <i data-lucide="library" class="w-5 h-5"></i>
+          <span class="text-[11px]">ไฟล์ล่าสุด</span>
+        </button>
+        <button data-tab="drive" class="nav-btn flex flex-col items-center justify-center gap-1 text-slate-500 font-medium transition">
+          <i data-lucide="hard-drive" class="w-5 h-5"></i>
+          <span class="text-[11px]">Google Drive</span>
+        </button>
+        <button data-tab="settings" class="nav-btn flex flex-col items-center justify-center gap-1 text-slate-500 font-medium transition">
+          <i data-lucide="settings" class="w-5 h-5"></i>
+          <span class="text-[11px]">ตั้งค่า</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- FULLSCREEN PDF READER VIEW -->
+  <div id="reader-view" class="hidden fixed inset-0 z-50 flex flex-col reader-light select-none">
+
+    <!-- Reader Top Bar -->
+    <header id="reader-topbar" class="reader-toolbar absolute top-0 left-0 right-0 z-30 bg-slate-900/90 backdrop-blur-md text-white safe-top">
+      <div class="h-14 px-2 flex items-center justify-between gap-2 max-w-5xl mx-auto">
+        <button id="btn-reader-back" class="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0 transition" title="กลับหน้าคลัง">
+          <i data-lucide="arrow-left" class="w-5 h-5"></i>
+        </button>
+        <div class="min-w-0 flex-1">
+          <h2 id="reader-title" class="text-sm font-semibold truncate">กำลังโหลดเอกสาร...</h2>
+          <p id="reader-subtitle" class="text-[11px] text-slate-300 truncate"></p>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button id="btn-reader-bookmark" class="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center transition" title="คั่นหน้านี้">
+            <i data-lucide="bookmark" class="w-5 h-5"></i>
+          </button>
+          <button id="btn-reader-theme" class="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center transition" title="สลับโหมดสี">
+            <i data-lucide="sun" class="w-5 h-5"></i>
+          </button>
+          <button id="btn-reader-menu" class="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center transition" title="ที่คั่นหน้าและข้อมูลไฟล์">
+            <i data-lucide="list" class="w-5 h-5"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Reader Main Canvas Container (PDF.js) -->
+    <div id="reader-canvas-wrap" class="flex-1 overflow-auto flex items-start justify-center px-3 py-16">
+      <div id="reader-loading" class="hidden flex-col items-center justify-center gap-3 py-24 text-slate-600">
+        <div class="w-9 h-9 border-3 border-slate-300 border-t-brand-600 rounded-full animate-spin" style="border-width: 3px;"></div>
+        <span class="text-xs font-medium">กำลังเปิดไฟล์ PDF...</span>
+      </div>
+      <canvas id="pdf-canvas" class="hidden my-auto"></canvas>
+    </div>
+
+    <!-- Reader Embedded Iframe Container (for Drive share link mode without OAuth) -->
+    <div id="reader-iframe-wrap" class="hidden flex-1 pt-14 pb-16 bg-slate-900">
+      <iframe id="drive-preview-iframe" class="w-full h-full border-0 bg-white" allow="autoplay" title="Google Drive PDF Preview"></iframe>
+    </div>
+
+    <!-- Reader Error Overlay -->
+    <div id="reader-error" class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center bg-[#F4F6FA]">
+      <div class="w-14 h-14 rounded-2xl bg-red-50 text-red-500 flex items-center justify-center mb-3">
+        <i data-lucide="alert-circle" class="w-7 h-7"></i>
+      </div>
+      <h3 class="text-base font-semibold text-slate-900">ไม่สามารถแสดงไฟล์นี้ได้</h3>
+      <p id="reader-error-msg" class="text-xs text-slate-600 mt-1.5 max-w-xs leading-relaxed"></p>
+      <button id="btn-reader-error-back" class="mt-4 px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
+        กลับไปหน้าหลัก
+      </button>
+    </div>
+
+    <!-- Reader Bottom Bar (PDF.js mode) -->
+    <footer id="reader-bottombar" class="reader-toolbar absolute bottom-0 left-0 right-0 z-30 bg-slate-900/90 backdrop-blur-md text-white safe-bottom">
+      <div class="px-3 py-2.5 max-w-3xl mx-auto space-y-2">
+        <!-- Page Slider Row -->
+        <div class="flex items-center gap-3">
+          <span id="reader-page-current" class="text-xs font-mono w-8 text-right shrink-0">1</span>
+          <input id="reader-page-slider" type="range" min="1" max="1" value="1" class="flex-1 accent-blue-500 h-1.5 cursor-pointer" />
+          <span id="reader-page-total" class="text-xs font-mono w-8 shrink-0">1</span>
+        </div>
+        <!-- Controls Row -->
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1">
+            <button id="btn-prev-page" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1 active:scale-95 transition">
+              <i data-lucide="chevron-left" class="w-4 h-4"></i>
+              <span class="hidden sm:inline">ก่อนหน้า</span>
+            </button>
+            <button id="btn-next-page" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1 active:scale-95 transition">
+              <span class="hidden sm:inline">ถัดไป</span>
+              <i data-lucide="chevron-right" class="w-4 h-4"></i>
+            </button>
+          </div>
+          <div class="flex items-center gap-1">
+            <button id="btn-zoom-out" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center active:scale-95 transition" title="ย่อ">
+              <i data-lucide="zoom-out" class="w-4 h-4"></i>
+            </button>
+            <button id="btn-zoom-fit" class="px-2.5 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium min-w-[54px] active:scale-95 transition" title="พอดีความกว้าง">
+              <span id="reader-zoom-label">100%</span>
+            </button>
+            <button id="btn-zoom-in" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center active:scale-95 transition" title="ขยาย">
+              <i data-lucide="zoom-in" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Reader Bottom Bar (Iframe Drive preview mode) -->
+    <footer id="reader-iframe-bar" class="hidden absolute bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur-md text-white safe-bottom">
+      <div class="px-4 py-3 max-w-3xl mx-auto flex items-center justify-between gap-3">
+        <span class="text-xs text-slate-300">โหมดดูตัวอย่างจาก Google Drive</span>
+        <a id="btn-open-drive-external" href="#" target="_blank" rel="noopener noreferrer" class="px-3.5 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-xs font-medium flex items-center gap-1.5 transition">
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+          <span>เปิดใน Google Drive</span>
+        </a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- MODAL: Open Google Drive Share Link -->
+  <div id="modal-drive-link" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm sheet-backdrop">
+    <div class="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl sheet-panel safe-bottom">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-base font-bold text-slate-900">เปิด PDF จากลิงก์ Google Drive</h3>
+        <button id="btn-close-link-modal" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-500 mb-3 leading-relaxed">
+        วางลิงก์แชร์ไฟล์ PDF จาก Google Drive (หรือ File ID) แนะนำให้ตั้งค่าสิทธิ์แชร์เป็น "ทุกคนที่มีลิงก์"
+      </p>
+      <div class="space-y-3">
+        <div>
+          <label for="input-drive-title" class="block text-xs font-medium text-slate-700 mb-1">ชื่อไฟล์ (ไม่บังคับ)</label>
+          <input id="input-drive-title" type="text" placeholder="เช่น คู่มือการทำงาน Q1" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400" />
+        </div>
+        <div>
+          <label for="input-drive-url" class="block text-xs font-medium text-slate-700 mb-1">ลิงก์ Google Drive</label>
+          <input id="input-drive-url" type="text" placeholder="https://drive.google.com/file/d/.../view" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400" />
+        </div>
+        <p id="drive-link-error" class="hidden text-xs text-red-600 font-medium"></p>
+        <div class="flex gap-2 pt-1">
+          <button id="btn-cancel-link-modal" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 transition">
+            ยกเลิก
+          </button>
+          <button id="btn-submit-drive-link" class="flex-1 py-2.5 rounded-xl bg-brand-600 text-white text-sm font-semibold hover:bg-brand-700 active:scale-[0.98] transition">
+            เปิดอ่านเลย
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Bookmarks Drawer in Reader -->
+  <div id="modal-bookmarks" class="hidden fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm sheet-backdrop">
+    <div class="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl sheet-panel max-h-[75vh] flex flex-col safe-bottom">
+      <div class="flex items-center justify-between mb-3 shrink-0">
+        <h3 class="text-base font-bold text-slate-900">ที่คั่นหน้า (Bookmarks)</h3>
+        <button id="btn-close-bookmarks" class="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="bookmarks-list" class="flex-1 overflow-y-auto space-y-2 pr-1"></div>
+      <div id="bookmarks-empty" class="hidden py-8 text-center text-xs text-slate-500">
+        ยังไม่มีที่คั่นหน้า กดไอคอนรูปบุ๊กมาร์กด้านบนเพื่อบันทึกหน้านี้ไว้
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Confirm Reset Data -->
+  <div id="modal-confirm-reset" class="hidden fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm sheet-backdrop">
+    <div class="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl sheet-panel safe-bottom">
+      <h3 class="text-base font-bold text-slate-900">ยืนยันการล้างข้อมูล?</h3>
+      <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+        ประวัติการอ่าน ที่คั่นหน้า และรายการที่เพิ่มไว้จะถูกล้าง แล้วคืนค่ากลับเป็นไฟล์ตัวอย่างเริ่มต้น
+      </p>
+      <div class="flex gap-2 mt-4">
+        <button id="btn-cancel-reset" class="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 transition">
+          ยกเลิก
+        </button>
+        <button id="btn-confirm-reset" class="flex-1 py-2.5 rounded-xl bg-red-600 text-white text-sm font-semibold hover:bg-red-700 transition">
+          ล้างข้อมูล
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="hidden fixed bottom-20 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-full bg-slate-900 text-white text-xs font-medium shadow-lg toast-anim whitespace-nowrap max-w-[90vw] truncate"></div>
+
+  <script>
+    // =========================================================================
+    // 1. PWA Manifest & Icon Setup (Dynamic single-file PWA)
+    // =========================================================================
+    (function setupPWA() {
+      try {
+        const isGasHost = location.hostname.includes('googleusercontent.com') || location.hostname.includes('script.google.com');
+        if (isGasHost) return;
+        const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+          <rect width="192" height="192" rx="44" fill="#2563EB"/>
+          <path d="M62 42h46l30 30v78a12 12 0 0 1-12 12H62a12 12 0 0 1-12-12V54a12 12 0 0 1 12-12z" fill="#ffffff"/>
+          <path d="M108 42v24a6 6 0 0 0 6 6h24" fill="#DBEAFE"/>
+          <rect x="66" y="92" width="60" height="8" rx="4" fill="#2563EB"/>
+          <rect x="66" y="110" width="60" height="8" rx="4" fill="#93C5FD"/>
+          <rect x="66" y="128" width="40" height="8" rx="4" fill="#93C5FD"/>
+        </svg>`;
+        const iconUrl = 'data:image/svg+xml;base64,' + btoa(iconSvg);
+        const touchIcon = document.getElementById('apple-touch-icon');
+        if (touchIcon) touchIcon.href = iconUrl;
+
+        const manifestObj = {
+          name: 'DrivePDF Reader',
+          short_name: 'DrivePDF',
+          description: 'อ่านไฟล์ PDF จาก Google Drive และในเครื่องแบบง่ายๆ',
+          start_url: './',
+          display: 'standalone',
+          background_color: '#F4F6FA',
+          theme_color: '#2563EB',
+          orientation: 'portrait-primary',
+          icons: [
+            { src: iconUrl, sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' },
+            { src: iconUrl, sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' },
+          ],
+        };
+        const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+        const manifestEl = document.getElementById('pwa-manifest');
+        if (manifestEl) manifestEl.href = URL.createObjectURL(manifestBlob);
+      } catch (e) {
+        // Ignore in restricted environments
+      }
+    })();
+
+    // Configure PDF.js worker
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    // =========================================================================
+    // 2. Real Multi-Page Minimal PDF Generator (so sample files open in PDF.js!)
+    // =========================================================================
+    function escapePdfText(str) {
+      return String(str).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    }
+
+    function createSamplePdfBytes(docTitle, pages) {
+      const objects = [];
+      const addObj = (body) => {
+        objects.push(body);
+        return objects.length;
+      };
+
+      const fontId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+      const fontBoldId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+
+      const pageIds = [];
+      const pagesPlaceholderIndex = objects.length;
+      objects.push(''); // placeholder for Pages dict
+
+      pages.forEach((p, idx) => {
+        const lines = [];
+        lines.push('0.96 0.97 0.99 rg 0 742 595 100 re f');
+        lines.push('0.14 0.39 0.92 rg 48 776 4 36 re f');
+        lines.push(`BT /F2 11 Tf 0.14 0.39 0.92 rg 62 798 Td (${escapePdfText(docTitle)}) Tj ET`);
+        lines.push(`BT /F2 20 Tf 0.06 0.09 0.16 rg 62 775 Td (${escapePdfText(p.heading)}) Tj ET`);
+        lines.push(`BT /F1 9 Tf 0.40 0.45 0.53 rg 500 798 Td (Page ${idx + 1} / ${pages.length}) Tj ET`);
+
+        let y = 700;
+        p.paragraphs.forEach((para) => {
+          const words = para.split(' ');
+          let line = '';
+          words.forEach((w) => {
+            if ((line + ' ' + w).trim().length > 74) {
+              lines.push(`BT /F1 12 Tf 0.18 0.23 0.31 rg 52 ${y} Td (${escapePdfText(line.trim())}) Tj ET`);
+              y -= 20;
+              line = w;
+            } else {
+              line = (line + ' ' + w).trim();
+            }
+          });
+          if (line) {
+            lines.push(`BT /F1 12 Tf 0.18 0.23 0.31 rg 52 ${y} Td (${escapePdfText(line)}) Tj ET`);
+            y -= 20;
+          }
+          y -= 14;
+        });
+
+        if (p.highlight) {
+          y -= 6;
+          lines.push(`0.94 0.96 1.00 rg 48 ${y - 34} 499 48 re f`);
+          lines.push(`0.14 0.39 0.92 rg 48 ${y - 34} 4 48 re f`);
+          lines.push(`BT /F2 11 Tf 0.12 0.25 0.69 rg 64 ${y - 6} Td (Key Takeaway) Tj ET`);
+          lines.push(`BT /F1 11 Tf 0.18 0.23 0.31 rg 64 ${y - 23} Td (${escapePdfText(p.highlight)}) Tj ET`);
+        }
+
+        lines.push('0.88 0.91 0.94 RG 1 w 48 56 m 547 56 l S');
+        lines.push('BT /F1 9 Tf 0.45 0.50 0.58 rg 48 40 Td (DrivePDF Reader - Mobile-first PWA) Tj ET');
+        lines.push(`BT /F1 9 Tf 0.45 0.50 0.58 rg 512 40 Td (${idx + 1} / ${pages.length}) Tj ET`);
+
+        const stream = lines.join('\n');
+        const contentId = addObj(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+        const pageId = addObj(
+          `<< /Type /Page /Parent ${pagesPlaceholderIndex + 1} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${fontId} 0 R /F2 ${fontBoldId} 0 R >> >> /Contents ${contentId} 0 R >>`
+        );
+        pageIds.push(pageId);
+      });
+
+      objects[pagesPlaceholderIndex] = `<< /Type /Pages /Kids [${pageIds.map((id) => id + ' 0 R').join(' ')}] /Count ${pageIds.length} >>`;
+      const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesPlaceholderIndex + 1} 0 R >>`);
+
+      let pdf = '%PDF-1.4\n';
+      const offsets = [0];
+      objects.forEach((obj, i) => {
+        offsets.push(pdf.length);
+        pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+      });
+      const xrefOffset = pdf.length;
+      pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i <= objects.length; i++) {
+        pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+
+      const bytes = new Uint8Array(pdf.length);
+      for (let i = 0; i < pdf.length; i++) {
+        bytes[i] = pdf.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    const SAMPLE_PDF_CONTENT = {
+      'sample-guide': {
+        docTitle: 'DrivePDF Quick Start',
+        pages: [
+          {
+            heading: '1. Welcome to DrivePDF',
+            paragraphs: [
+              'DrivePDF is a lightweight, mobile-first PDF reader built as a single standalone HTML file. It runs smoothly on phones, tablets, and desktop browsers with zero build tools.',
+              'Tap anywhere on the center of this page to hide or show the reading toolbars for a distraction-free reading experience.',
+              'Swipe left or right with your finger on mobile to flip pages quickly, or use the bottom slider to jump directly to any page.',
+            ],
+            highlight: 'Your last read page and bookmarks are saved automatically on this device.',
+          },
+          {
+            heading: '2. Reading Comfort Modes',
+            paragraphs: [
+              'Use the Sun / Moon icon on the top bar to switch between three reading comfort modes: Light Mode, Sepia Mode (warm paper tone), and Dark Mode for nighttime reading.',
+              'Use the zoom buttons at the bottom right to adjust page scale or tap the percentage label to snap back to Fit Width.',
+            ],
+            highlight: 'Dark Mode inverts bright PDF pages to reduce eye strain at night.',
+          },
+          {
+            heading: '3. Connect Google Drive',
+            paragraphs: [
+              'There are two ways to open PDF files from Google Drive: (1) Paste any Google Drive share link directly without creating an API key, or (2) Add your own Google OAuth Client ID to browse your Drive folders.',
+              'All OAuth tokens remain strictly in memory for the current session and use read-only permission (drive.readonly).',
+            ],
+            highlight: 'Install DrivePDF as a PWA on Android or iPad from the browser menu.',
+          },
+        ],
+      },
+      'sample-report': {
+        docTitle: 'Annual Operations Review',
+        pages: [
+          {
+            heading: 'Executive Summary',
+            paragraphs: [
+              'This sample quarterly operations brief demonstrates how multi-page business PDFs look inside DrivePDF Reader on a mobile display.',
+              'Key focus areas include faster document turnaround, mobile field accessibility, and streamlined PDF review workflows across teams.',
+            ],
+            highlight: 'Tap the bookmark icon at the top right to save important pages.',
+          },
+          {
+            heading: 'Key Highlights',
+            paragraphs: [
+              'Digital approval turnaround improved by 28% after adopting mobile-friendly PDF review checklists.',
+              'Teams reported fewer context switches when combining Google Drive cloud storage with quick bookmarking and resume-reading features.',
+            ],
+            highlight: 'Use the List icon on the top bar to jump straight to saved bookmarks.',
+          },
+          {
+            heading: 'Next Steps',
+            paragraphs: [
+              'Host this HTML file on GitHub Pages or Netlify over HTTPS to enable one-tap installation on your Xiaomi or iPad home screen.',
+              'Try opening a real PDF from your phone using the Open Local File button on the main screen.',
+            ],
+            highlight: 'Sample file generated locally inside the app for instant preview.',
+          },
+          {
+            heading: 'Appendix Notes',
+            paragraphs: [
+              'All sample documents are generated on the fly in your browser using standard PDF structure and rendered natively with PDF.js.',
+              'No external server uploads are required when opening local PDF files from your device.',
+            ],
+            highlight: 'Your private PDFs stay completely private inside your browser.',
+          },
+        ],
+      },
+    };
+
+    // =========================================================================
+    // 3. Persistent State (wrapped in try/catch for sandbox safety)
+    // =========================================================================
+    const STORAGE_KEY = 'drivepdf_state_v1';
+
+    function getDefaultState() {
+      return {
+        theme: 'light', // light | sepia | dark
+        driveClientId: '',
+        gasApiUrl: '',
+        docs: [
+          {
+            id: 'sample-guide',
+            title: 'คู่มือการใช้งาน DrivePDF Reader',
+            source: 'sample',
+            sizeLabel: 'ตัวอย่าง • 3 หน้า',
+            currentPage: 1,
+            totalPages: 3,
+            starred: true,
+            lastOpened: Date.now() - 1000 * 60 * 45,
+            bookmarks: [{ page: 2, label: 'โหมดถนอมสายตาและกลางคืน' }],
+          },
+          {
+            id: 'sample-report',
+            title: 'รายงานสรุปตัวอย่าง (Annual Review)',
+            source: 'sample',
+            sizeLabel: 'ตัวอย่าง • 4 หน้า',
+            currentPage: 2,
+            totalPages: 4,
+            starred: false,
+            lastOpened: Date.now() - 1000 * 60 * 180,
+            bookmarks: [],
+          },
+        ],
+      };
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return getDefaultState();
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.docs)) return getDefaultState();
+        return { ...getDefaultState(), ...parsed };
+      } catch (e) {
+        return getDefaultState();
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {
+        // Ignore storage errors in restricted previews
+      }
+    }
+
+    let state = loadState();
+    let activeTab = 'library';
+    let activeFilter = 'all';
+    let searchQuery = '';
+
+    // In-memory store for local uploaded PDF ArrayBuffers (cannot store large binaries in localStorage)
+    const localPdfBuffers = new Map();
+
+    // Google Drive Runtime State (OAuth or Google Apps Script)
+    let driveAccessToken = null;
+    let driveFilesCache = [];
+    const isGasEnv = () => !!(window.google && window.google.script && window.google.script.run);
+
+    // Reader Runtime State
+    let currentDoc = null;
+    let pdfInstance = null;
+    let renderTask = null;
+    let currentScale = 1.0;
+    let baseFitScale = 1.0;
+    let toolbarsVisible = true;
+    let deferredInstallPrompt = null;
+
+    // =========================================================================
+    // 4. Utility Helpers
+    // =========================================================================
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 2600);
+    }
+
+    function formatRelativeTime(ts) {
+      const diff = Math.max(0, Date.now() - ts);
+      const mins = Math.floor(diff / 60000);
+      if (mins < 1) return 'เมื่อสักครู่';
+      if (mins < 60) return `${mins} นาทีที่แล้ว`;
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return `${hrs} ชม. ที่แล้ว`;
+      const days = Math.floor(hrs / 24);
+      return `${days} วันที่แล้ว`;
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes || isNaN(bytes)) return '';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function extractDriveFileId(input) {
+      const trimmed = (input || '').trim();
+      if (!trimmed) return null;
+      // Match /file/d/<ID>/
+      const m1 = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+      if (m1) return m1[1];
+      // Match ?id=<ID>
+      const m2 = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      if (m2) return m2[1];
+      // Match /open?id=<ID>
+      const m3 = trimmed.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      if (m3) return m3[1];
+      // Raw ID check
+      if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed)) return trimmed;
+      return null;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function refreshIcons() {
+      if (window.lucide && typeof lucide.createIcons === 'function') {
+        lucide.createIcons();
+      }
+    }
+
+    // =========================================================================
+    // 5. Navigation & UI Rendering
+    // =========================================================================
+    function switchTab(tab) {
+      activeTab = tab;
+      ['library', 'drive', 'settings'].forEach((t) => {
+        const sec = document.getElementById(`tab-${t}`);
+        if (sec) sec.classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.nav-btn').forEach((btn) => {
+        const isActive = btn.dataset.tab === tab;
+        btn.classList.toggle('text-brand-600', isActive);
+        btn.classList.toggle('text-slate-500', !isActive);
+      });
+      const subtitleMap = {
+        library: 'คลังไฟล์ PDF ของคุณ',
+        drive: 'เชื่อมต่อและค้นหาไฟล์ในคลาวด์',
+        settings: 'โหมดการอ่านและการติดตั้งลงมือถือ',
+      };
+      document.getElementById('header-subtitle').textContent = subtitleMap[tab] || '';
+      if (tab === 'settings') renderSettings();
+      if (tab === 'drive') renderDriveTab();
+      refreshIcons();
+    }
+
+    function renderLibrary() {
+      const listEl = document.getElementById('library-list');
+      const emptyEl = document.getElementById('library-empty');
+      const countEl = document.getElementById('library-count');
+      const continueWrap = document.getElementById('continue-reading-wrap');
+
+      const sorted = [...state.docs].sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0));
+
+      // Continue Reading highlight (only on 'all' filter with empty search)
+      const inProgress = sorted.find((d) => d.totalPages > 1 && d.currentPage > 0 && d.currentPage <= d.totalPages);
+      if (activeFilter === 'all' && !searchQuery && inProgress && inProgress.source !== 'drive-link') {
+        const pct = Math.min(100, Math.round((inProgress.currentPage / Math.max(1, inProgress.totalPages)) * 100));
+        continueWrap.classList.remove('hidden');
+        continueWrap.innerHTML = `
+          <div class="p-4 rounded-2xl bg-gradient-to-br from-brand-600 to-blue-700 text-white shadow-md shadow-blue-600/20">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-sm">อ่านต่อจากที่ค้างไว้</span>
+              <span class="text-[11px] text-blue-100">${formatRelativeTime(inProgress.lastOpened)}</span>
+            </div>
+            <h3 class="text-sm font-bold leading-snug line-clamp-2">${escapeHtml(inProgress.title)}</h3>
+            <div class="mt-3 flex items-center gap-3">
+              <div class="flex-1">
+                <div class="h-1.5 rounded-full bg-white/25 overflow-hidden">
+                  <div class="h-full bg-white rounded-full transition-all" style="width:${pct}%"></div>
+                </div>
+                <div class="flex justify-between text-[11px] text-blue-100 mt-1">
+                  <span>หน้า ${inProgress.currentPage} / ${inProgress.totalPages}</span>
+                  <span>${pct}%</span>
+                </div>
+              </div>
+              <button data-open-id="${escapeHtml(inProgress.id)}" class="btn-open-doc px-4 py-2 rounded-xl bg-white text-brand-700 text-xs font-bold shadow-sm hover:bg-blue-50 active:scale-95 transition shrink-0">
+                อ่านต่อ
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        continueWrap.classList.add('hidden');
+        continueWrap.innerHTML = '';
+      }
+
+      // Apply filters
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = sorted.filter((doc) => {
+        if (q && !doc.title.toLowerCase().includes(q)) return false;
+        if (activeFilter === 'starred') return !!doc.starred;
+        if (activeFilter === 'reading') return doc.totalPages > 1 && doc.currentPage > 1 && doc.currentPage < doc.totalPages;
+        if (activeFilter === 'drive') return doc.source === 'drive-link' || doc.source === 'drive-api';
+        return true;
+      });
+
+      countEl.textContent = `${filtered.length} ไฟล์`;
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+      } else {
+        emptyEl.classList.add('hidden');
+        listEl.innerHTML = filtered
+          .map((doc) => {
+            const isDrive = doc.source === 'drive-link' || doc.source === 'drive-api';
+            const isLocal = doc.source === 'local';
+            const badgeBg = isDrive
+              ? 'bg-emerald-50 text-emerald-700'
+              : isLocal
+              ? 'bg-amber-50 text-amber-700'
+              : 'bg-blue-50 text-brand-700';
+            const badgeLabel = isDrive ? 'Google Drive' : isLocal ? 'ในเครื่อง' : 'ตัวอย่าง';
+            const pct = doc.totalPages > 0 ? Math.min(100, Math.round((doc.currentPage / doc.totalPages) * 100)) : 0;
+
+            return `
+              <div class="group bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:border-blue-200 transition flex items-start gap-3">
+                <button data-open-id="${escapeHtml(doc.id)}" class="btn-open-doc w-11 h-14 rounded-xl bg-red-50 border border-red-100 text-red-600 flex flex-col items-center justify-center shrink-0 active:scale-95 transition">
+                  <i data-lucide="file-text" class="w-5 h-5"></i>
+                  <span class="text-[9px] font-bold mt-0.5">PDF</span>
+                </button>
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-start justify-between gap-2">
+                    <button data-open-id="${escapeHtml(doc.id)}" class="btn-open-doc text-left min-w-0 flex-1">
+                      <h3 class="text-sm font-semibold text-slate-900 leading-snug line-clamp-1">${escapeHtml(doc.title)}</h3>
+                    </button>
+                    <button data-star-id="${escapeHtml(doc.id)}" class="btn-star-doc p-1 rounded-lg hover:bg-slate-100 transition shrink-0 ${doc.starred ? 'text-amber-500' : 'text-slate-300'}" title="ติดดาว">
+                      <i data-lucide="star" class="w-4 h-4 ${doc.starred ? 'fill-amber-400' : ''}"></i>
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${badgeBg}">${badgeLabel}</span>
+                    <span class="text-[11px] text-slate-500">${escapeHtml(doc.sizeLabel || '')}</span>
+                    <span class="text-[11px] text-slate-300">•</span>
+                    <span class="text-[11px] text-slate-400">${formatRelativeTime(doc.lastOpened || Date.now())}</span>
+                  </div>
+                  <div class="mt-2.5 flex items-center gap-2">
+                    ${
+                      doc.source === 'drive-link'
+                        ? `<span class="text-[11px] text-slate-500 flex-1">เปิดดูผ่านลิงก์ Google Drive</span>`
+                        : `<div class="flex-1 flex items-center gap-2">
+                            <div class="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div class="h-full bg-brand-600 rounded-full" style="width:${pct}%"></div>
+                            </div>
+                            <span class="text-[10px] font-medium text-slate-500 shrink-0">หน้า ${doc.currentPage}/${doc.totalPages || '?'}</span>
+                          </div>`
+                    }
+                    <button data-delete-id="${escapeHtml(doc.id)}" class="btn-delete-doc p-1 rounded-lg text-slate-300 hover:text-red-500 hover:bg-red-50 transition shrink-0" title="ลบออกจากรายการ">
+                      <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+
+      // Bind item actions
+      document.querySelectorAll('.btn-open-doc').forEach((btn) => {
+        btn.addEventListener('click', () => openDocumentById(btn.dataset.openId));
+      });
+      document.querySelectorAll('.btn-star-doc').forEach((btn) => {
+        btn.addEventListener('click', () => toggleStar(btn.dataset.starId));
+      });
+      document.querySelectorAll('.btn-delete-doc').forEach((btn) => {
+        btn.addEventListener('click', () => deleteDoc(btn.dataset.deleteId));
+      });
+
+      refreshIcons();
+    }
+
+    function renderSettings() {
+      document.querySelectorAll('.theme-pref-btn').forEach((btn) => {
+        const active = btn.dataset.themePref === state.theme;
+        btn.classList.toggle('border-brand-600', active);
+        btn.classList.toggle('bg-blue-50/70', active);
+        btn.classList.toggle('text-brand-700', active);
+        btn.classList.toggle('border-slate-200', !active);
+      });
+
+      document.getElementById('settings-stats-files').textContent = `${state.docs.length} ไฟล์`;
+      const totalBookmarks = state.docs.reduce((sum, d) => sum + ((d.bookmarks && d.bookmarks.length) || 0), 0);
+      document.getElementById('settings-stats-bookmarks').textContent = `${totalBookmarks} หน้า`;
+    }
+
+    function renderDriveTab() {
+      const input = document.getElementById('drive-client-id');
+      if (input) input.value = state.driveClientId || '';
+      const gasInput = document.getElementById('gas-api-url');
+      if (gasInput) gasInput.value = state.gasApiUrl || '';
+
+      const badge = document.getElementById('drive-status-badge');
+      const statusText = document.getElementById('drive-status-text');
+      const btnConnect = document.getElementById('btn-drive-connect');
+      const btnDisconnect = document.getElementById('btn-drive-disconnect');
+      const filesSection = document.getElementById('drive-files-section');
+
+      if (isGasEnv()) {
+        badge.textContent = 'เชื่อมต่อแล้ว';
+        badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 shrink-0';
+        statusText.textContent = 'เชื่อมต่อกับ Google Drive ของคุณโดยอัตโนมัติผ่าน Google Apps Script แล้ว พร้อมเปิดอ่านไฟล์ PDF ทั้งหมดได้ทันที';
+        btnConnect.classList.add('hidden');
+        btnDisconnect.classList.add('hidden');
+        filesSection.classList.remove('hidden');
+        renderDriveFilesList();
+      } else if (state.gasApiUrl) {
+        badge.textContent = 'เชื่อมต่อแล้ว';
+        badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 shrink-0';
+        statusText.textContent = 'เชื่อมต่อผ่าน Google Apps Script API แล้ว พร้อมค้นหาและเปิดอ่านไฟล์ PDF ของคุณได้ทันที';
+        btnConnect.classList.add('hidden');
+        btnDisconnect.classList.remove('hidden');
+        filesSection.classList.remove('hidden');
+        renderDriveFilesList();
+      } else if (driveAccessToken) {
+        badge.textContent = 'เชื่อมต่อแล้ว';
+        badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 shrink-0';
+        statusText.textContent = 'เชื่อมต่อบัญชี Google Drive สำเร็จ พร้อมค้นหาและเปิดอ่านไฟล์ PDF ของคุณได้ทันที';
+        btnConnect.classList.add('hidden');
+        btnDisconnect.classList.remove('hidden');
+        filesSection.classList.remove('hidden');
+        renderDriveFilesList();
+      } else {
+        badge.textContent = 'ไม่ได้เชื่อมต่อ';
+        badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 shrink-0';
+        statusText.textContent = 'ยังไม่ได้เชื่อมต่อบัญชี Google — คุณสามารถวางลิงก์แชร์ PDF เพื่ออ่านได้ทันที หรือใส่ OAuth Client ID เพื่อดูรายการไฟล์ทั้งหมด';
+        btnConnect.classList.remove('hidden');
+        btnDisconnect.classList.add('hidden');
+        filesSection.classList.add('hidden');
+      }
+    }
+
+    function renderDriveFilesList() {
+      const wrap = document.getElementById('drive-files-list');
+      const q = (document.getElementById('drive-search-input').value || '').trim().toLowerCase();
+      const items = driveFilesCache.filter((f) => !q || f.name.toLowerCase().includes(q));
+      if (items.length === 0) {
+        wrap.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-white rounded-2xl border border-slate-200">ไม่พบไฟล์ PDF ใน Google Drive</div>`;
+        return;
+      }
+      wrap.innerHTML = items
+        .map(
+          (f) => `
+          <button data-drive-id="${escapeHtml(f.id)}" data-drive-name="${escapeHtml(f.name)}" data-drive-size="${escapeHtml(formatBytes(Number(f.size)))}" class="btn-open-drive-api w-full text-left bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-sm hover:border-emerald-300 active:scale-[0.99] transition flex items-center gap-3">
+            <div class="w-10 h-12 rounded-xl bg-red-50 text-red-600 flex flex-col items-center justify-center shrink-0">
+              <i data-lucide="file-text" class="w-4 h-4"></i>
+              <span class="text-[9px] font-bold">PDF</span>
+            </div>
+            <div class="flex-1 min-w-0">
+              <div class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(f.name)}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(formatBytes(Number(f.size)) || 'PDF')} • Google Drive</div>
+            </div>
+            <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400 shrink-0"></i>
+          </button>
+        `
+        )
+        .join('');
+
+      document.querySelectorAll('.btn-open-drive-api').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          openDriveApiFile(btn.dataset.driveId, btn.dataset.driveName, btn.dataset.driveSize);
+        });
+      });
+      refreshIcons();
+    }
+
+    // =========================================================================
+    // 6. Library Mutations
+    // =========================================================================
+    function toggleStar(id) {
+      const doc = state.docs.find((d) => d.id === id);
+      if (!doc) return;
+      doc.starred = !doc.starred;
+      saveState();
+      renderLibrary();
+      showToast(doc.starred ? 'ติดดาวไฟล์นี้แล้ว' : 'นำดาวออกแล้ว');
+    }
+
+    function deleteDoc(id) {
+      const doc = state.docs.find((d) => d.id === id);
+      if (!doc) return;
+      state.docs = state.docs.filter((d) => d.id !== id);
+      localPdfBuffers.delete(id);
+      saveState();
+      renderLibrary();
+      showToast('ลบไฟล์ออกจากรายการแล้ว');
+    }
+
+    // =========================================================================
+    // 7. Google Drive OAuth & Fetch Helpers
+    // =========================================================================
+    function loadGsiScript() {
+      return new Promise((resolve, reject) => {
+        if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+          resolve();
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('ไม่สามารถโหลด Google Sign-In SDK ได้'));
+        document.head.appendChild(script);
+      });
+    }
+
+    async function connectGoogleDrive() {
+      const clientId = (state.driveClientId || '').trim();
+      if (!clientId) {
+        document.getElementById('oauth-help-box').classList.remove('hidden');
+        document.getElementById('drive-client-id').focus();
+        showToast('กรุณากรอก Google OAuth Client ID ก่อนเชื่อมต่อ');
+        return;
+      }
+      try {
+        await loadGsiScript();
+        const tokenClient = google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: 'https://www.googleapis.com/auth/drive.readonly',
+          callback: async (resp) => {
+            if (resp.error) {
+              showToast('ไม่สามารถเชื่อมต่อได้: ' + resp.error);
+              return;
+            }
+            driveAccessToken = resp.access_token;
+            renderDriveTab();
+            showToast('เชื่อมต่อ Google Drive สำเร็จ');
+            await fetchDrivePdfList();
+          },
+        });
+        tokenClient.requestAccessToken();
+      } catch (err) {
+        showToast('เกิดข้อผิดพลาดในการเชื่อมต่อ Google Drive');
+      }
+    }
+
+    async function fetchDrivePdfList() {
+      const listEl = document.getElementById('drive-files-list');
+      if (isGasEnv()) {
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">กำลังโหลดรายการไฟล์ PDF จาก Google Drive...</div>`;
+        google.script.run
+          .withSuccessHandler((files) => {
+            driveFilesCache = Array.isArray(files) ? files : [];
+            renderDriveFilesList();
+          })
+          .withFailureHandler(() => {
+            listEl.innerHTML = `<div class="p-4 text-center text-xs text-red-600 bg-red-50 rounded-xl">ไม่สามารถดึงรายการไฟล์จาก Apps Script ได้ กรุณากดรีเฟรชอีกครั้ง</div>`;
+          })
+          .listPdfFiles();
+        return;
+      }
+      if (state.gasApiUrl) {
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">กำลังโหลดรายการไฟล์ PDF จาก Google Drive...</div>`;
+        try {
+          const sep = state.gasApiUrl.includes('?') ? '&' : '?';
+          const res = await fetch(`${state.gasApiUrl}${sep}action=list`);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          driveFilesCache = Array.isArray(data) ? data : (data.files || []);
+          renderDriveFilesList();
+        } catch (err) {
+          listEl.innerHTML = `<div class="p-4 text-center text-xs text-red-600 bg-red-50 rounded-xl">เชื่อมต่อ Apps Script URL ไม่ได้ กรุณาตรวจสอบว่า Deploy เป็น Anyone และเป็นโค้ด JSON API ล่าสุดแล้ว</div>`;
+        }
+        return;
+      }
+      if (!driveAccessToken) return;
+      listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">กำลังโหลดรายการไฟล์ PDF...</div>`;
+      try {
+        const query = encodeURIComponent("mimeType='application/pdf' and trashed=false");
+        const fields = encodeURIComponent('files(id,name,size,modifiedTime)');
+        const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime desc&pageSize=40`;
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${driveAccessToken}` },
+        });
+        if (!res.ok) throw new Error('Drive API error ' + res.status);
+        const data = await res.json();
+        driveFilesCache = data.files || [];
+        renderDriveFilesList();
+      } catch (e) {
+        listEl.innerHTML = `<div class="p-4 text-center text-xs text-red-600 bg-red-50 rounded-xl">ไม่สามารถดึงรายการไฟล์ได้ กรุณาลองเชื่อมต่อใหม่อีกครั้ง</div>`;
+      }
+    }
+
+    function base64ToUint8Array(base64) {
+      const binary = atob(base64);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    async function openDriveApiFile(fileId, name, sizeLabel) {
+      if (!isGasEnv() && !state.gasApiUrl && !driveAccessToken) {
+        showToast('กรุณาเชื่อมต่อ Google Drive ก่อน');
+        return;
+      }
+      // Record in library
+      let doc = state.docs.find((d) => d.id === `drive-${fileId}`);
+      if (!doc) {
+        doc = {
+          id: `drive-${fileId}`,
+          driveFileId: fileId,
+          title: name,
+          source: 'drive-api',
+          sizeLabel: sizeLabel || 'Google Drive',
+          currentPage: 1,
+          totalPages: 1,
+          starred: false,
+          lastOpened: Date.now(),
+          bookmarks: [],
+        };
+        state.docs.unshift(doc);
+      } else {
+        doc.lastOpened = Date.now();
+      }
+      saveState();
+
+      openReaderShell(doc, false);
+      if (isGasEnv()) {
+        google.script.run
+          .withSuccessHandler(async (b64) => {
+            try {
+              const bytes = base64ToUint8Array(b64);
+              localPdfBuffers.set(doc.id, bytes.buffer.slice(0));
+              await loadPdfBytesIntoReader(bytes, doc);
+            } catch (err) {
+              showReaderError('ไม่สามารถแปลงข้อมูลไฟล์ PDF ได้');
+            }
+          })
+          .withFailureHandler(() => {
+            showReaderError('ไม่สามารถอ่านไฟล์นี้จาก Google Drive ได้ กรุณาลองใหม่อีกครั้ง');
+          })
+          .getPdfBase64(fileId);
+        return;
+      }
+      if (state.gasApiUrl) {
+        try {
+          const sep = state.gasApiUrl.includes('?') ? '&' : '?';
+          const res = await fetch(`${state.gasApiUrl}${sep}action=file&id=${encodeURIComponent(fileId)}`);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (!data || !data.base64) throw new Error('Invalid response');
+          const bytes = base64ToUint8Array(data.base64);
+          localPdfBuffers.set(doc.id, bytes.buffer.slice(0));
+          await loadPdfBytesIntoReader(bytes, doc);
+        } catch (e) {
+          showReaderError('ไม่สามารถโหลดไฟล์ PDF จาก Apps Script API ได้ กรุณาลองใหม่อีกครั้ง');
+        }
+        return;
+      }
+      try {
+        const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
+          headers: { Authorization: `Bearer ${driveAccessToken}` },
+        });
+        if (!res.ok) throw new Error('Download failed');
+        const buf = await res.arrayBuffer();
+        localPdfBuffers.set(doc.id, buf.slice(0));
+        await loadPdfBytesIntoReader(new Uint8Array(buf), doc);
+      } catch (e) {
+        showReaderError('ไม่สามารถดาวน์โหลดไฟล์นี้จาก Google Drive ได้ กรุณาตรวจสอบสิทธิ์การเข้าถึงหรือลองเปิดผ่านลิงก์แชร์แทน');
+      }
+    }
+
+    // =========================================================================
+    // 8. PDF Reader Core (PDF.js + Drive Preview Iframe Fallback)
+    // =========================================================================
+    function applyReaderTheme() {
+      const view = document.getElementById('reader-view');
+      view.classList.remove('reader-light', 'reader-sepia', 'reader-dark');
+      view.classList.add(`reader-${state.theme}`);
+      const iconName = state.theme === 'light' ? 'sun' : state.theme === 'sepia' ? 'book-open' : 'moon';
+      const btn = document.getElementById('btn-reader-theme');
+      btn.innerHTML = `<i data-lucide="${iconName}" class="w-5 h-5"></i>`;
+      refreshIcons();
+    }
+
+    function openReaderShell(doc, isIframeMode) {
+      currentDoc = doc;
+      toolbarsVisible = true;
+
+      const readerView = document.getElementById('reader-view');
+      readerView.classList.remove('hidden');
+      document.getElementById('app-shell').classList.add('hidden');
+      document.getElementById('reader-title').textContent = doc.title;
+      document.getElementById('reader-subtitle').textContent =
+        isIframeMode ? 'Google Drive Preview' : doc.sizeLabel || 'PDF Document';
+
+      document.getElementById('reader-topbar').classList.remove('reader-toolbar-hidden-top');
+      document.getElementById('reader-bottombar').classList.remove('reader-toolbar-hidden-bottom');
+      document.getElementById('reader-error').classList.add('hidden');
+
+      const canvasWrap = document.getElementById('reader-canvas-wrap');
+      const iframeWrap = document.getElementById('reader-iframe-wrap');
+      const bottomBar = document.getElementById('reader-bottombar');
+      const iframeBar = document.getElementById('reader-iframe-bar');
+      const loadingEl = document.getElementById('reader-loading');
+      const canvasEl = document.getElementById('pdf-canvas');
+
+      applyReaderTheme();
+      updateBookmarkIcon();
+
+      if (isIframeMode) {
+        canvasWrap.classList.add('hidden');
+        bottomBar.classList.add('hidden');
+        iframeWrap.classList.remove('hidden');
+        iframeBar.classList.remove('hidden');
+        document.getElementById('btn-reader-bookmark').classList.add('hidden');
+        document.getElementById('btn-reader-theme').classList.add('hidden');
+        document.getElementById('btn-reader-menu').classList.add('hidden');
+      } else {
+        iframeWrap.classList.add('hidden');
+        iframeBar.classList.add('hidden');
+        canvasWrap.classList.remove('hidden');
+        bottomBar.classList.remove('hidden');
+        loadingEl.classList.remove('hidden');
+        loadingEl.classList.add('flex');
+        canvasEl.classList.add('hidden');
+        document.getElementById('btn-reader-bookmark').classList.remove('hidden');
+        document.getElementById('btn-reader-theme').classList.remove('hidden');
+        document.getElementById('btn-reader-menu').classList.remove('hidden');
+      }
+      refreshIcons();
+    }
+
+    function showReaderError(msg) {
+      const loadingEl = document.getElementById('reader-loading');
+      loadingEl.classList.add('hidden');
+      loadingEl.classList.remove('flex');
+      document.getElementById('reader-error-msg').textContent = msg;
+      document.getElementById('reader-error').classList.remove('hidden');
+    }
+
+    function closeReader() {
+      if (renderTask && typeof renderTask.cancel === 'function') {
+        try {
+          renderTask.cancel();
+        } catch (e) {}
+      }
+      pdfInstance = null;
+      document.getElementById('drive-preview-iframe').src = 'about:blank';
+      document.getElementById('reader-view').classList.add('hidden');
+      document.getElementById('app-shell').classList.remove('hidden');
+      currentDoc = null;
+      renderLibrary();
+    }
+
+    async function openDocumentById(id) {
+      const doc = state.docs.find((d) => d.id === id);
+      if (!doc) return;
+      doc.lastOpened = Date.now();
+      saveState();
+
+      // Mode A: Sample built-in PDF
+      if (doc.source === 'sample' && SAMPLE_PDF_CONTENT[doc.id]) {
+        openReaderShell(doc, false);
+        const info = SAMPLE_PDF_CONTENT[doc.id];
+        const bytes = createSamplePdfBytes(info.docTitle, info.pages);
+        await loadPdfBytesIntoReader(bytes, doc);
+        return;
+      }
+
+      // Mode B: Local PDF stored in memory during this session
+      if (doc.source === 'local') {
+        const buf = localPdfBuffers.get(doc.id);
+        if (buf) {
+          openReaderShell(doc, false);
+          await loadPdfBytesIntoReader(new Uint8Array(buf.slice(0)), doc);
+        } else {
+          showToast('กรุณาเลือกไฟล์ PDF นี้จากเครื่องอีกครั้ง');
+          document.getElementById('local-file-input').click();
+        }
+        return;
+      }
+
+      // Mode C: Google Drive Share Link (embed preview)
+      if (doc.source === 'drive-link' && doc.driveFileId) {
+        openReaderShell(doc, true);
+        const previewUrl = `https://drive.google.com/file/d/${doc.driveFileId}/preview`;
+        const viewUrl = `https://drive.google.com/file/d/${doc.driveFileId}/view`;
+        document.getElementById('drive-preview-iframe').src = previewUrl;
+        document.getElementById('btn-open-drive-external').href = viewUrl;
+        return;
+      }
+
+      // Mode D: Google Drive API File
+      if (doc.source === 'drive-api' && doc.driveFileId) {
+        const cachedBuf = localPdfBuffers.get(doc.id);
+        if (cachedBuf) {
+          openReaderShell(doc, false);
+          await loadPdfBytesIntoReader(new Uint8Array(cachedBuf.slice(0)), doc);
+        } else if (isGasEnv() || state.gasApiUrl || driveAccessToken) {
+          await openDriveApiFile(doc.driveFileId, doc.title, doc.sizeLabel);
+        } else {
+          openReaderShell(doc, true);
+          document.getElementById('drive-preview-iframe').src = `https://drive.google.com/file/d/${doc.driveFileId}/preview`;
+          document.getElementById('btn-open-drive-external').href = `https://drive.google.com/file/d/${doc.driveFileId}/view`;
+        }
+      }
+    }
+
+    async function loadPdfBytesIntoReader(bytes, doc) {
+      if (!window.pdfjsLib) {
+        showReaderError('ไม่สามารถโหลดตัวอ่าน PDF.js ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต');
+        return;
+      }
+      try {
+        pdfInstance = await pdfjsLib.getDocument({ data: bytes }).promise;
+        doc.totalPages = pdfInstance.numPages;
+        if (!doc.currentPage || doc.currentPage < 1 || doc.currentPage > doc.totalPages) {
+          doc.currentPage = 1;
+        }
+        saveState();
+
+        const slider = document.getElementById('reader-page-slider');
+        slider.max = doc.totalPages;
+        slider.value = doc.currentPage;
+        document.getElementById('reader-page-total').textContent = doc.totalPages;
+
+        await renderPdfPage(doc.currentPage, true);
+      } catch (e) {
+        showReaderError('ไม่สามารถอ่านไฟล์ PDF นี้ได้ ไฟล์อาจเสียหายหรือมีการตั้งรหัสผ่าน');
+      }
+    }
+
+    async function renderPdfPage(pageNum, fitWidth = false) {
+      if (!pdfInstance || !currentDoc) return;
+      const loadingEl = document.getElementById('reader-loading');
+      const canvasEl = document.getElementById('pdf-canvas');
+      const wrap = document.getElementById('reader-canvas-wrap');
+
+      if (renderTask && typeof renderTask.cancel === 'function') {
+        try {
+          renderTask.cancel();
+        } catch (e) {}
+      }
+
+      try {
+        const page = await pdfInstance.getPage(pageNum);
+        const unscaledVp = page.getViewport({ scale: 1 });
+        const availWidth = Math.max(260, wrap.clientWidth - 24);
+        baseFitScale = availWidth / unscaledVp.width;
+
+        if (fitWidth) {
+          currentScale = 1.0;
+        }
+
+        const effectiveScale = Math.min(3.5, Math.max(0.5, baseFitScale * currentScale));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const viewport = page.getViewport({ scale: effectiveScale });
+
+        canvasEl.width = Math.floor(viewport.width * dpr);
+        canvasEl.height = Math.floor(viewport.height * dpr);
+        canvasEl.style.width = `${Math.floor(viewport.width)}px`;
+        canvasEl.style.height = `${Math.floor(viewport.height)}px`;
+
+        const ctx = canvasEl.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        loadingEl.classList.add('hidden');
+        loadingEl.classList.remove('flex');
+        canvasEl.classList.remove('hidden');
+
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+
+        currentDoc.currentPage = pageNum;
+        currentDoc.lastOpened = Date.now();
+        saveState();
+
+        document.getElementById('reader-page-current').textContent = pageNum;
+        document.getElementById('reader-page-slider').value = pageNum;
+        document.getElementById('reader-zoom-label').textContent = `${Math.round(currentScale * 100)}%`;
+        updateBookmarkIcon();
+
+        // Scroll back to top smoothly on page change
+        wrap.scrollTop = 0;
+      } catch (e) {
+        if (e && e.name === 'RenderingCancelledException') return;
+        showReaderError('เกิดข้อผิดพลาดระหว่างแสดงหน้าเอกสาร');
+      }
+    }
+
+    function updateBookmarkIcon() {
+      if (!currentDoc) return;
+      const btn = document.getElementById('btn-reader-bookmark');
+      const isMarked = (currentDoc.bookmarks || []).some((b) => b.page === currentDoc.currentPage);
+      btn.innerHTML = `<i data-lucide="bookmark" class="w-5 h-5 ${isMarked ? 'fill-amber-400 text-amber-400' : ''}"></i>`;
+      refreshIcons();
+    }
+
+    function toggleCurrentPageBookmark() {
+      if (!currentDoc) return;
+      if (!Array.isArray(currentDoc.bookmarks)) currentDoc.bookmarks = [];
+      const idx = currentDoc.bookmarks.findIndex((b) => b.page === currentDoc.currentPage);
+      if (idx >= 0) {
+        currentDoc.bookmarks.splice(idx, 1);
+        showToast(`นำที่คั่นหน้า ${currentDoc.currentPage} ออกแล้ว`);
+      } else {
+        currentDoc.bookmarks.push({
+          page: currentDoc.currentPage,
+          label: `หน้า ${currentDoc.currentPage}`,
+        });
+        currentDoc.bookmarks.sort((a, b) => a.page - b.page);
+        showToast(`คั่นหน้า ${currentDoc.currentPage} เรียบร้อยแล้ว`);
+      }
+      saveState();
+      updateBookmarkIcon();
+    }
+
+    function openBookmarksModal() {
+      if (!currentDoc) return;
+      const list = document.getElementById('bookmarks-list');
+      const empty = document.getElementById('bookmarks-empty');
+      const bms = currentDoc.bookmarks || [];
+      if (bms.length === 0) {
+        list.innerHTML = '';
+        empty.classList.remove('hidden');
+      } else {
+        empty.classList.add('hidden');
+        list.innerHTML = bms
+          .map(
+            (b) => `
+            <button data-jump-page="${b.page}" class="btn-jump-bm w-full text-left p-3 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-100 flex items-center justify-between gap-2 transition">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 text-xs font-bold flex items-center justify-center shrink-0">${b.page}</span>
+                <span class="text-sm font-medium text-slate-800 truncate">${escapeHtml(b.label || `หน้า ${b.page}`)}</span>
+              </div>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400 shrink-0"></i>
+            </button>
+          `
+          )
+          .join('');
+        document.querySelectorAll('.btn-jump-bm').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const p = Number(btn.dataset.jumpPage);
+            document.getElementById('modal-bookmarks').classList.add('hidden');
+            renderPdfPage(p, false);
+          });
+        });
+      }
+      document.getElementById('modal-bookmarks').classList.remove('hidden');
+      refreshIcons();
+    }
+
+    // =========================================================================
+    // 9. Event Listeners
+    // =========================================================================
+    // Bottom navigation tabs
+    document.querySelectorAll('.nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Local PDF upload triggers
+    const triggerLocalPicker = () => document.getElementById('local-file-input').click();
+    document.getElementById('btn-open-local-top').addEventListener('click', triggerLocalPicker);
+    document.getElementById('btn-quick-local').addEventListener('click', triggerLocalPicker);
+
+    document.getElementById('local-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        showToast('กรุณาเลือกไฟล์นามสกุล .pdf เท่านั้น');
+        return;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const id = 'local-' + Date.now();
+        localPdfBuffers.set(id, buf.slice(0));
+        const doc = {
+          id,
+          title: file.name.replace(/\.pdf$/i, ''),
+          source: 'local',
+          sizeLabel: formatBytes(file.size),
+          currentPage: 1,
+          totalPages: 1,
+          starred: false,
+          lastOpened: Date.now(),
+          bookmarks: [],
+        };
+        state.docs.unshift(doc);
+        saveState();
+        openReaderShell(doc, false);
+        await loadPdfBytesIntoReader(new Uint8Array(buf), doc);
+      } catch (err) {
+        showToast('ไม่สามารถเปิดไฟล์จากเครื่องได้');
+      }
+    });
+
+    // Drive Link Modal
+    const openLinkModal = () => {
+      document.getElementById('drive-link-error').classList.add('hidden');
+      document.getElementById('input-drive-title').value = '';
+      document.getElementById('input-drive-url').value = '';
+      document.getElementById('modal-drive-link').classList.remove('hidden');
+      setTimeout(() => document.getElementById('input-drive-url').focus(), 100);
+    };
+    const closeLinkModal = () => document.getElementById('modal-drive-link').classList.add('hidden');
+
+    document.getElementById('btn-open-link-modal').addEventListener('click', openLinkModal);
+    document.getElementById('btn-quick-drive').addEventListener('click', openLinkModal);
+    document.getElementById('btn-drive-paste-link').addEventListener('click', openLinkModal);
+    document.getElementById('btn-close-link-modal').addEventListener('click', closeLinkModal);
+    document.getElementById('btn-cancel-link-modal').addEventListener('click', closeLinkModal);
+
+    document.getElementById('btn-submit-drive-link').addEventListener('click', () => {
+      const urlVal = document.getElementById('input-drive-url').value;
+      const titleVal = document.getElementById('input-drive-title').value.trim();
+      const errEl = document.getElementById('drive-link-error');
+      const fileId = extractDriveFileId(urlVal);
+      if (!fileId) {
+        errEl.textContent = 'ไม่พบรหัสไฟล์ Google Drive กรุณาตรวจสอบลิงก์อีกครั้ง';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      closeLinkModal();
+      const existing = state.docs.find((d) => d.driveFileId === fileId && d.source === 'drive-link');
+      let doc = existing;
+      if (!doc) {
+        doc = {
+          id: 'link-' + fileId,
+          driveFileId: fileId,
+          title: titleVal || `ไฟล์ Google Drive (${fileId.slice(0, 6)})`,
+          source: 'drive-link',
+          sizeLabel: 'ลิงก์แชร์',
+          currentPage: 1,
+          totalPages: 1,
+          starred: false,
+          lastOpened: Date.now(),
+          bookmarks: [],
+        };
+        state.docs.unshift(doc);
+      } else {
+        if (titleVal) doc.title = titleVal;
+        doc.lastOpened = Date.now();
+      }
+      saveState();
+      openDocumentById(doc.id);
+    });
+
+    // Search & Filters
+    const searchInput = document.getElementById('library-search');
+    const clearSearchBtn = document.getElementById('btn-clear-search');
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      clearSearchBtn.classList.toggle('hidden', !searchQuery);
+      renderLibrary();
+    });
+    clearSearchBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      searchQuery = '';
+      clearSearchBtn.classList.add('hidden');
+      renderLibrary();
+    });
+
+    document.querySelectorAll('.filter-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        activeFilter = chip.dataset.filter;
+        document.querySelectorAll('.filter-chip').forEach((c) => {
+          const isAct = c === chip;
+          c.className = isAct
+            ? 'filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-slate-900 text-white transition'
+            : 'filter-chip px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition';
+        });
+        renderLibrary();
+      });
+    });
+
+    // Drive Tab Controls
+    document.getElementById('btn-toggle-oauth-help').addEventListener('click', () => {
+      document.getElementById('oauth-help-box').classList.toggle('hidden');
+    });
+    document.getElementById('btn-save-gas-url').addEventListener('click', () => {
+      const val = document.getElementById('gas-api-url').value.trim();
+      state.gasApiUrl = val;
+      saveState();
+      renderDriveTab();
+      if (val) {
+        showToast('บันทึก Apps Script URL แล้ว กำลังโหลดไฟล์...');
+        fetchDrivePdfList();
+      } else {
+        showToast('ล้างค่า Apps Script URL แล้ว');
+      }
+    });
+    document.getElementById('btn-save-client-id').addEventListener('click', () => {
+      state.driveClientId = document.getElementById('drive-client-id').value.trim();
+      saveState();
+      showToast('บันทึก OAuth Client ID แล้ว');
+    });
+    document.getElementById('btn-drive-connect').addEventListener('click', connectGoogleDrive);
+    document.getElementById('btn-drive-disconnect').addEventListener('click', () => {
+      driveAccessToken = null;
+      state.gasApiUrl = '';
+      saveState();
+      driveFilesCache = [];
+      renderDriveTab();
+      showToast('ออกจากระบบ Google Drive แล้ว');
+    });
+    document.getElementById('btn-drive-refresh').addEventListener('click', fetchDrivePdfList);
+    document.getElementById('drive-search-input').addEventListener('input', renderDriveFilesList);
+
+    // Settings Controls
+    document.querySelectorAll('.theme-pref-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.theme = btn.dataset.themePref;
+        saveState();
+        renderSettings();
+        showToast('บันทึกโหมดการอ่านเริ่มต้นแล้ว');
+      });
+    });
+
+    document.getElementById('btn-reset-data').addEventListener('click', () => {
+      document.getElementById('modal-confirm-reset').classList.remove('hidden');
+    });
+    document.getElementById('btn-cancel-reset').addEventListener('click', () => {
+      document.getElementById('modal-confirm-reset').classList.add('hidden');
+    });
+    document.getElementById('btn-confirm-reset').addEventListener('click', () => {
+      localPdfBuffers.clear();
+      state = getDefaultState();
+      saveState();
+      document.getElementById('modal-confirm-reset').classList.add('hidden');
+      renderLibrary();
+      renderSettings();
+      showToast('ล้างข้อมูลและคืนค่าตัวอย่างแล้ว');
+    });
+
+    // Reader Controls
+    document.getElementById('btn-reader-back').addEventListener('click', closeReader);
+    document.getElementById('btn-reader-error-back').addEventListener('click', closeReader);
+    document.getElementById('btn-reader-bookmark').addEventListener('click', toggleCurrentPageBookmark);
+    document.getElementById('btn-reader-menu').addEventListener('click', openBookmarksModal);
+    document.getElementById('btn-close-bookmarks').addEventListener('click', () => {
+      document.getElementById('modal-bookmarks').classList.add('hidden');
+    });
+
+    document.getElementById('btn-reader-theme').addEventListener('click', () => {
+      const order = ['light', 'sepia', 'dark'];
+      const next = order[(order.indexOf(state.theme) + 1) % order.length];
+      state.theme = next;
+      saveState();
+      applyReaderTheme();
+      const labels = { light: 'โหมดสว่าง', sepia: 'โหมดถนอมสายตา', dark: 'โหมดกลางคืน' };
+      showToast(`สลับเป็น${labels[next]}`);
+    });
+
+    document.getElementById('btn-prev-page').addEventListener('click', () => {
+      if (currentDoc && currentDoc.currentPage > 1) {
+        renderPdfPage(currentDoc.currentPage - 1, false);
+      }
+    });
+    document.getElementById('btn-next-page').addEventListener('click', () => {
+      if (currentDoc && currentDoc.currentPage < currentDoc.totalPages) {
+        renderPdfPage(currentDoc.currentPage + 1, false);
+      }
+    });
+
+    document.getElementById('reader-page-slider').addEventListener('change', (e) => {
+      const p = Number(e.target.value);
+      if (currentDoc && p >= 1 && p <= currentDoc.totalPages) {
+        renderPdfPage(p, false);
+      }
+    });
+
+    document.getElementById('btn-zoom-in').addEventListener('click', () => {
+      if (!currentDoc) return;
+      currentScale = Math.min(2.6, Number((currentScale + 0.25).toFixed(2)));
+      renderPdfPage(currentDoc.currentPage, false);
+    });
+    document.getElementById('btn-zoom-out').addEventListener('click', () => {
+      if (!currentDoc) return;
+      currentScale = Math.max(0.6, Number((currentScale - 0.25).toFixed(2)));
+      renderPdfPage(currentDoc.currentPage, false);
+    });
+    document.getElementById('btn-zoom-fit').addEventListener('click', () => {
+      if (!currentDoc) return;
+      renderPdfPage(currentDoc.currentPage, true);
+    });
+
+    // Tap center to toggle reader toolbars + Swipe left/right to flip pages
+    const canvasWrap = document.getElementById('reader-canvas-wrap');
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartTime = 0;
+
+    canvasWrap.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+      }
+    }, { passive: true });
+
+    canvasWrap.addEventListener('touchend', (e) => {
+      if (!currentDoc || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      const dt = Date.now() - touchStartTime;
+
+      // Only swipe page when near default zoom (avoid breaking panning when zoomed in)
+      if (currentScale <= 1.1 && dt < 450 && Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+        if (dx < 0 && currentDoc.currentPage < currentDoc.totalPages) {
+          renderPdfPage(currentDoc.currentPage + 1, false);
+        } else if (dx > 0 && currentDoc.currentPage > 1) {
+          renderPdfPage(currentDoc.currentPage - 1, false);
+        }
+      }
+    }, { passive: true });
+
+    canvasWrap.addEventListener('click', (e) => {
+      if (!pdfInstance) return;
+      // Only toggle on quick click on canvas/wrap
+      toolbarsVisible = !toolbarsVisible;
+      document.getElementById('reader-topbar').classList.toggle('reader-toolbar-hidden-top', !toolbarsVisible);
+      document.getElementById('reader-bottombar').classList.toggle('reader-toolbar-hidden-bottom', !toolbarsVisible);
+    });
+
+    // Keyboard shortcuts in Reader (Desktop / iPad keyboard)
+    window.addEventListener('keydown', (e) => {
+      if (document.getElementById('reader-view').classList.contains('hidden') || !pdfInstance || !currentDoc) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        if (currentDoc.currentPage < currentDoc.totalPages) renderPdfPage(currentDoc.currentPage + 1, false);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (currentDoc.currentPage > 1) renderPdfPage(currentDoc.currentPage - 1, false);
+      } else if (e.key === 'Escape') {
+        closeReader();
+      }
+    });
+
+    // Responsive re-render on resize
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (!pdfInstance || !currentDoc) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        renderPdfPage(currentDoc.currentPage, true);
+      }, 220);
+    });
+
+    // PWA Install Prompt Handling
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      document.getElementById('btn-install-top').classList.remove('hidden');
+      document.getElementById('btn-install-top').classList.add('inline-flex');
+      document.getElementById('btn-install-settings').classList.remove('hidden');
+    });
+
+    const triggerPwaInstall = async () => {
+      if (!deferredInstallPrompt) {
+        switchTab('settings');
+        return;
+      }
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === 'accepted') {
+        showToast('กำลังติดตั้ง DrivePDF ลงหน้าจอโฮม');
+      }
+      deferredInstallPrompt = null;
+      document.getElementById('btn-install-top').classList.add('hidden');
+      document.getElementById('btn-install-settings').classList.add('hidden');
+    };
+
+    document.getElementById('btn-install-top').addEventListener('click', triggerPwaInstall);
+    document.getElementById('btn-install-settings').addEventListener('click', triggerPwaInstall);
+
+    // =========================================================================
+    // 10. Initial Boot
+    // =========================================================================
+    renderLibrary();
+    renderSettings();
+    if (isGasEnv()) {
+      switchTab('drive');
+      fetchDrivePdfList();
+    } else if (state.gasApiUrl) {
+      fetchDrivePdfList();
+    }
+    refreshIcons();
+  </script>
+</body>
+</html>
